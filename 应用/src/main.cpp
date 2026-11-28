@@ -1,0 +1,20 @@
+#include <QApplication>
+#include <QFileOpenEvent>
+#include <QImageReader>
+#include "mainwindow.h"
+class Application : public QApplication {
+public:
+    using QApplication::QApplication;
+    MainWindow *window=nullptr;
+    bool event(QEvent *event) override {
+        if(event->type()==QEvent::FileOpen && window) {window->openPath(static_cast<QFileOpenEvent *>(event)->file());window->show();window->raise();return true;}
+        return QApplication::event(event);
+    }
+};
+int main(int argc,char **argv) {
+    Application app(argc,argv); app.setApplicationName("LightView"); app.setOrganizationName("LightViewLocal"); app.setApplicationVersion("0.1.0");
+    QImageReader::setAllocationLimit(256);
+    MainWindow window; app.window=&window; window.show();
+    if(app.arguments().size()>1)window.openPath(app.arguments().at(1));
+    return app.exec();
+}

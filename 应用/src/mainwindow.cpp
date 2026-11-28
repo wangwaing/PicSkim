@@ -1,0 +1,113 @@
+#include "mainwindow.h"
+#include "imagecanvas.h"
+#include "imagelistmodel.h"
+#include <QtWidgets>
+#include <QtConcurrent>
+MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
+    setWindowTitle("轻览 · 开发版"); resize(1100,760); setAcceptDrops(true); decodePool_.setMaxThreadCount(1);
+    auto *bar=addToolBar("浏览"); bar->setMovable(false); bar->setIconSize({20,20});
+    auto add=[this,bar](const QString &name, const QKeySequence &key, auto fn) {
+        auto *action=bar->addAction(name); action->setShortcut(key); connect(action,&QAction::triggered,this,fn); return action;
+    };
+    auto *file=menuBar()->addMenu("文件");
+    file->addAction(add("打开图片",QKeySequence::Open,[this]{choose(false);}));
+    file->addAction(add("打开文件夹",QKeySequence("Ctrl+Shift+O"),[this]{choose(true);}));
+    bar->addSeparator();
+    previous_=add("上一张",QKeySequence(Qt::Key_Left),[this]{step(-1);});
+    next_=add("下一张",QKeySequence(Qt::Key_Right),[this]{step(1);});
+    modes_=new QComboBox; modes_->addItems({"缩略图","单张","连续浏览"}); bar->addWidget(modes_);
+    bar->addSeparator();
+    zoomOut_=add("−",QKeySequence("Ctrl+-"),[this]{canvas_->zoomBy(1/1.25);});
+    zoomIn_=add("＋",QKeySequence("Ctrl+="),[this]{canvas_->zoomBy(1.25);});
+    fit_=add("适配",QKeySequence("Ctrl+0"),[this]{canvas_->fit();});
+    actual_=add("原始大小",QKeySequence("Ctrl+1"),[this]{canvas_->actualSize();});
+    rotate_=add("旋转",QKeySequence("Ctrl+R"),[this]{canvas_->rotate();});
+    auto *view=menuBar()->addMenu("查看");
+    for(auto *action:{previous_,next_,zoomIn_,zoomOut_,fit_,actual_,rotate_}) view->addAction(action);
+    view->addAction(add("全屏",QKeySequence("Ctrl+Shift+F"),[this]{isFullScreen()?showNormal():showFullScreen();}));
+    auto *locate=new QAction("在文件夹中显示",this); connect(locate,&QAction::triggered,this,[this] {
+        if(catalog_.currentPath().isEmpty()) return;
+#ifdef Q_OS_MACOS
+        QProcess::startDetached("/usr/bin/open",{"-R",catalog_.currentPath()});
+#else
+        QDesktopServices::openUrl(QUrl::fromLocalFile(catalog_.directory()));
+#endif
+    }); file->addAction(locate); addAction(locate); setContextMenuPolicy(Qt::ActionsContextMenu);
+    auto *escape=new QShortcut(QKeySequence(Qt::Key_Escape),this);
+    connect(escape,&QShortcut::activated,this,[this]{if(isFullScreen())showNormal();else setMode(0);});
+    auto *gridKey=new QShortcut(QKeySequence("Ctrl+2"),this); connect(gridKey,&QShortcut::activated,this,[this]{setMode(0);});
+    stack_=new QStackedWidget; setCentralWidget(stack_);
+    model_=new ImageListModel(this); list_=new QListView; list_->setModel(model_); list_->setUniformItemSizes(false);
+    list_->setSpacing(4); list_->setResizeMode(QListView::Adjust); list_->setSelectionMode(QAbstractItemView::SingleSelection);
+    list_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel); list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list_->setStyleSheet("QListView {background:#17191d; border:0; padding:8px;}");
+    delegate_=new ImageDelegate(model_,list_); list_->setItemDelegate(delegate_); stack_->addWidget(list_);
+    canvas_=new ImageCanvas; stack_->addWidget(canvas_);
+    status_=new QLabel; statusBar()->addWidget(status_,1);
+    connect(modes_,&QComboBox::currentIndexChanged,this,&MainWindow::setMode);
+    connect(list_,&QListView::doubleClicked,this,[this](const QModelIndex &index){catalog_.select(index.row());setMode(1);});
+    connect(list_->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &index){if(index.isValid()){catalog_.select(index.row());updateStatus();}});
+    connect(model_,&QAbstractItemModel::dataChanged,list_,[this]{if(mode_==2)list_->doItemsLayout();list_->viewport()->update();});
+    connect(canvas_,&ImageCanvas::zoomChanged,this,&MainWindow::updateStatus);
+    QSettings settings; restoreGeometry(settings.value("windowGeometry").toByteArray());
+    setMode(0); stack_->setCurrentWidget(canvas_); updateStatus();
+}
+void MainWindow::choose(bool folder) {
+    QString path = folder ? QFileDialog::getExistingDirectory(this,"打开图片文件夹",catalog_.directory()) : QFileDialog::getOpenFileName(this,"打开图片",catalog_.directory(),"图片文件 (*)");
+    if(!path.isEmpty()) openPath(path);
+}
+bool MainWindow::openPath(const QString &path) {
+    if(!catalog_.open(path)) { QMessageBox::warning(this,"无法打开",catalog_.error()); return false; }
+    ++loadGeneration_; decodePool_.clear(); loadedPath_.clear(); currentSize_={};
+    model_->setFiles(catalog_.files());
+    if(catalog_.current()>=0) list_->setCurrentIndex(model_->index(catalog_.current()));
+    setWindowTitle(QString("%1 — 轻览 · 开发版").arg(QFileInfo(catalog_.directory()).fileName()));
+    setMode(QFileInfo(path).isDir()?0:1);
+    if(catalog_.files().isEmpty()) {canvas_->setMessage("这个文件夹里没有可显示的图片\n\n试试打开另一个文件夹");stack_->setCurrentWidget(canvas_);}
+    updateStatus();return true;
+}
+void MainWindow::setMode(int mode) {
+    if(mode<0 || mode>2) return;
+    mode_=mode; const QSignalBlocker blocker(modes_); modes_->setCurrentIndex(mode);
+    if(mode==1) {stack_->setCurrentWidget(canvas_); showCurrent();}
+    else {
+        model_->setPreviewSize(mode==2?1600:384);
+        if(catalog_.current()>=0)list_->setCurrentIndex(model_->index(catalog_.current()));
+        delegate_->continuous=mode==2;
+        list_->setViewMode(mode==0?QListView::IconMode:QListView::ListMode);
+        list_->setFlow(mode==0?QListView::LeftToRight:QListView::TopToBottom);
+        list_->setWrapping(mode==0); list_->setMovement(QListView::Static); list_->setGridSize({});
+        stack_->setCurrentWidget(list_); list_->doItemsLayout();
+        if(catalog_.current()>=0) list_->scrollTo(model_->index(catalog_.current()));
+    }
+    updateStatus();
+}
+void MainWindow::showCurrent() {
+    const QString path=catalog_.currentPath(); if(path.isEmpty()) return;
+    if(path==loadedPath_ && canvas_->hasImage())return;
+    ++loadGeneration_; const int generation=loadGeneration_; decodePool_.clear(); currentSize_={};
+    canvas_->setMessage("正在读取图片…");
+    using Result=QPair<QImage,QString>;
+    auto *watcher=new QFutureWatcher<Result>(this);
+    connect(watcher,&QFutureWatcher<Result>::finished,this,[this,watcher,generation,path]{
+        if(watcher->isCanceled()) { watcher->deleteLater(); return; }
+        const auto result=watcher->result(); watcher->deleteLater(); if(generation!=loadGeneration_)return;
+        if(result.first.isNull())canvas_->setMessage(result.second,true);
+        else {currentSize_=result.first.size();loadedPath_=path;canvas_->setImage(result.first);}
+        updateStatus();
+    });
+    watcher->setFuture(QtConcurrent::run(&decodePool_,[path]{QString error;QImage image=readImage(path,&error);return Result(image,error);}));
+}
+void MainWindow::step(int delta) {catalog_.step(delta);if(catalog_.current()<0)return;list_->setCurrentIndex(model_->index(catalog_.current()));if(mode_==1)showCurrent();else list_->scrollTo(model_->index(catalog_.current()));updateStatus();}
+void MainWindow::updateStatus() {
+    const bool has=catalog_.current()>=0;
+    previous_->setEnabled(has && catalog_.current()>0);next_->setEnabled(has && catalog_.current()<catalog_.files().size()-1);
+    for(auto *action:{zoomIn_,zoomOut_,fit_,actual_,rotate_})action->setEnabled(mode_==1 && canvas_->hasImage());
+    if(!has) {status_->setText("轻览 0.1.0 · 打开图片或文件夹开始浏览");return;}
+    QString text=QString("%1 / %2    %3").arg(catalog_.current()+1).arg(catalog_.files().size()).arg(QFileInfo(catalog_.currentPath()).fileName());
+    if(mode_==1 && currentSize_.isValid())text+=QString("    %1 × %2    %3%").arg(currentSize_.width()).arg(currentSize_.height()).arg(qRound(canvas_->zoom()*100));
+    status_->setText(text);
+}
+void MainWindow::dragEnterEvent(QDragEnterEvent *e) {if(e->mimeData()->hasUrls() && e->mimeData()->urls().first().isLocalFile())e->acceptProposedAction();}
+void MainWindow::dropEvent(QDropEvent *e) {if(e->mimeData()->hasUrls()){openPath(e->mimeData()->urls().first().toLocalFile());e->acceptProposedAction();}}
+void MainWindow::closeEvent(QCloseEvent *e) {QSettings settings;settings.setValue("windowGeometry",saveGeometry());QMainWindow::closeEvent(e);}

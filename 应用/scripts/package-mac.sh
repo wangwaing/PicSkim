@@ -1,0 +1,66 @@
+#!/bin/bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+output="$root/../开发版/轻览-0.1.0.dmg"
+volume="轻览 0.1.0"
+format=UDZO
+if [[ "${1:-}" == --compact && $# -eq 1 ]]; then
+  : "${QT_PREFIX:?请将 QT_PREFIX 指向包含 Qt Base、Qt SVG 和 Qt Image Formats 的官方 Qt SDK。}"
+  output="$root/../开发版/轻览-0.1.0-精简版.dmg"
+  volume="轻览 0.1.0 精简版"
+  format=ULMO
+  export LIGHTVIEW_BUILD_DIR="${LIGHTVIEW_BUILD_DIR:-$root/build-compact}"
+elif [[ $# -ne 0 ]]; then
+  echo '用法：package-mac.sh [--compact]' >&2
+  exit 2
+fi
+if [[ -e "$output" ]]; then echo '输出已存在，请选择新版本名后再打包，避免覆盖已有开发版。'; exit 1; fi
+"$root/scripts/build-mac.sh"
+work="$(mktemp -d /private/tmp/lightview-package.XXXXXX)"
+trap 'rm -rf -- "$work"' EXIT
+stage="$work/volume"
+mkdir "$stage"
+bundle="$stage/LightView.app"
+ditto "${LIGHTVIEW_BUILD_DIR:-$root/build}/LightView.app" "$bundle"
+qt_prefix="${QT_PREFIX:-$(brew --prefix qtbase)}"
+if [[ "$format" == ULMO ]]; then
+  "$qt_prefix/bin/macdeployqt" "$bundle"
+else
+  svg_lib="$(brew --prefix qtsvg)/lib"
+  mkdir -p "$bundle/Contents/Frameworks"
+  ditto "$svg_lib/QtSvg.framework" "$bundle/Contents/Frameworks/QtSvg.framework"
+  chmod -R u+w "$bundle/Contents/Frameworks/QtSvg.framework"
+  "$qt_prefix/bin/macdeployqt" "$bundle" -always-overwrite -no-strip -libpath="$svg_lib"
+fi
+# Keep every bundled Mach-O arm64-only; packaging fails if a component lacks it.
+while IFS= read -r -d '' file_path; do
+  if file -b "$file_path" | /usr/bin/grep -q 'Mach-O'; then
+    arches="$(lipo -archs "$file_path")"
+    if [[ "$arches" != arm64 ]]; then
+      lipo "$file_path" -thin arm64 -output "$file_path.arm64"
+      mv "$file_path.arm64" "$file_path"
+    fi
+  fi
+done < <(find "$bundle" -type f -print0)
+if [[ "$format" == UDZO ]]; then
+  python3 "$root/scripts/fix-bundle-paths.py" "$bundle"
+fi
+python3 "$root/scripts/verify-bundle.py" "$bundle"
+codesign --force --deep --sign - "$bundle"
+codesign --verify --deep --strict "$bundle"
+if [[ "$format" == ULMO ]]; then
+  mkdir "$stage/许可证"
+  ditto "$root/许可证/Qt-LGPL-3.0.txt" "$stage/许可证/Qt-LGPL-3.0.txt"
+  ditto "$root/许可证/Qt-GPL-3.0.txt" "$stage/许可证/Qt-GPL-3.0.txt"
+  ditto "$root/许可证/精简版说明.md" "$stage/许可证/精简版说明.md"
+else
+  ditto "$root/许可证" "$stage/许可证"
+fi
+cp "$root/README.md" "$stage/使用说明.md"
+ln -s /Applications "$stage/Applications"
+hdiutil create -volname "$volume" -srcfolder "$stage" -format "$format" "$work/LightView.dmg"
+hdiutil verify "$work/LightView.dmg"
+mkdir -p "$(dirname "$output")"
+cp -n "$work/LightView.dmg" "$output"
+hdiutil verify "$output"
+echo "已生成：$output"
