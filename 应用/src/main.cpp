@@ -12,7 +12,12 @@ public:
     }
 };
 int main(int argc,char **argv) {
-    Application app(argc,argv); app.setApplicationName("LightView"); app.setOrganizationName("LightViewLocal"); app.setApplicationVersion("0.1.0");
+    Application app(argc,argv);
+    // Keep the existing settings keys so upgrades retain saved window geometry.
+    app.setApplicationName("LightView");
+    app.setOrganizationName("LightViewLocal");
+    app.setApplicationDisplayName("影见 PicSkim");
+    app.setApplicationVersion("0.1.0");
     QImageReader::setAllocationLimit(256);
     MainWindow window; app.window=&window; window.show();
     if(app.arguments().size()>1)window.openPath(app.arguments().at(1));

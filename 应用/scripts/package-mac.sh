@@ -1,13 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-output="$root/../开发版/轻览-0.1.0.dmg"
-volume="轻览 0.1.0"
+output="$root/../开发版/影见-PicSkim-0.1.0.dmg"
+volume="影见 PicSkim 0.1.0"
 format=UDZO
 if [[ "${1:-}" == --compact && $# -eq 1 ]]; then
   : "${QT_PREFIX:?请将 QT_PREFIX 指向包含 Qt Base、Qt SVG 和 Qt Image Formats 的官方 Qt SDK。}"
-  output="$root/../开发版/轻览-0.1.0-精简版.dmg"
-  volume="轻览 0.1.0 精简版"
+  output="$root/../开发版/影见-PicSkim-0.1.0-精简版.dmg"
+  volume="影见 PicSkim 0.1.0 精简版"
   format=ULMO
   export LIGHTVIEW_BUILD_DIR="${LIGHTVIEW_BUILD_DIR:-$root/build-compact}"
 elif [[ $# -ne 0 ]]; then
@@ -16,12 +16,12 @@ elif [[ $# -ne 0 ]]; then
 fi
 if [[ -e "$output" ]]; then echo '输出已存在，请选择新版本名后再打包，避免覆盖已有开发版。'; exit 1; fi
 "$root/scripts/build-mac.sh"
-work="$(mktemp -d /private/tmp/lightview-package.XXXXXX)"
+work="$(mktemp -d /private/tmp/picskim-package.XXXXXX)"
 trap 'rm -rf -- "$work"' EXIT
 stage="$work/volume"
 mkdir "$stage"
-bundle="$stage/LightView.app"
-ditto "${LIGHTVIEW_BUILD_DIR:-$root/build}/LightView.app" "$bundle"
+bundle="$stage/PicSkim.app"
+ditto "${LIGHTVIEW_BUILD_DIR:-$root/build}/PicSkim.app" "$bundle"
 qt_prefix="${QT_PREFIX:-$(brew --prefix qtbase)}"
 if [[ "$format" == ULMO ]]; then
   "$qt_prefix/bin/macdeployqt" "$bundle"
@@ -58,9 +58,9 @@ else
 fi
 cp "$root/README.md" "$stage/使用说明.md"
 ln -s /Applications "$stage/Applications"
-hdiutil create -volname "$volume" -srcfolder "$stage" -format "$format" "$work/LightView.dmg"
-hdiutil verify "$work/LightView.dmg"
+hdiutil create -volname "$volume" -srcfolder "$stage" -format "$format" "$work/PicSkim.dmg"
+hdiutil verify "$work/PicSkim.dmg"
 mkdir -p "$(dirname "$output")"
-cp -n "$work/LightView.dmg" "$output"
+cp -n "$work/PicSkim.dmg" "$output"
 hdiutil verify "$output"
 echo "已生成：$output"

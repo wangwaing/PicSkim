@@ -4,7 +4,7 @@
 #include <QtWidgets>
 #include <QtConcurrent>
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
-    setWindowTitle("轻览 · 开发版"); resize(1100,760); setAcceptDrops(true); decodePool_.setMaxThreadCount(1);
+    setWindowTitle("影见 PicSkim · 开发版"); resize(1100,760); setAcceptDrops(true); decodePool_.setMaxThreadCount(1);
     auto *bar=addToolBar("浏览"); bar->setMovable(false); bar->setIconSize({20,20});
     auto add=[this,bar](const QString &name, const QKeySequence &key, auto fn) {
         auto *action=bar->addAction(name); action->setShortcut(key); connect(action,&QAction::triggered,this,fn); return action;
@@ -61,7 +61,7 @@ bool MainWindow::openPath(const QString &path) {
     ++loadGeneration_; decodePool_.clear(); loadedPath_.clear(); currentSize_={};
     model_->setFiles(catalog_.files());
     if(catalog_.current()>=0) list_->setCurrentIndex(model_->index(catalog_.current()));
-    setWindowTitle(QString("%1 — 轻览 · 开发版").arg(QFileInfo(catalog_.directory()).fileName()));
+    setWindowTitle(QString("%1 — 影见 PicSkim · 开发版").arg(QFileInfo(catalog_.directory()).fileName()));
     setMode(QFileInfo(path).isDir()?0:1);
     if(catalog_.files().isEmpty()) {canvas_->setMessage("这个文件夹里没有可显示的图片\n\n试试打开另一个文件夹");stack_->setCurrentWidget(canvas_);}
     updateStatus();return true;
@@ -103,7 +103,7 @@ void MainWindow::updateStatus() {
     const bool has=catalog_.current()>=0;
     previous_->setEnabled(has && catalog_.current()>0);next_->setEnabled(has && catalog_.current()<catalog_.files().size()-1);
     for(auto *action:{zoomIn_,zoomOut_,fit_,actual_,rotate_})action->setEnabled(mode_==1 && canvas_->hasImage());
-    if(!has) {status_->setText("轻览 0.1.0 · 打开图片或文件夹开始浏览");return;}
+    if(!has) {status_->setText("影见 PicSkim 0.1.0 · 打开图片或文件夹开始浏览");return;}
     QString text=QString("%1 / %2    %3").arg(catalog_.current()+1).arg(catalog_.files().size()).arg(QFileInfo(catalog_.currentPath()).fileName());
     if(mode_==1 && currentSize_.isValid())text+=QString("    %1 × %2    %3%").arg(currentSize_.width()).arg(currentSize_.height()).arg(qRound(canvas_->zoom()*100));
     status_->setText(text);
