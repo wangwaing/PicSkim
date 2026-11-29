@@ -1,10 +1,10 @@
-# 影见 PicSkim · 0.1.0 开发版
+# 影见 PicSkim
 
 独立编写的桌面看图程序，提供中文界面。Mac 仅生成 arm64，Windows 共用 C++ / Qt 工程，目前已在 Mac 验证。
 
 ## 使用
 
-安装镜像位于项目根目录「开发版」。双击影见安装镜像，把 PicSkim 拖到「应用程序」或直接打开。用「轻览 / LightView」发布的首个 v0.1.0 预发布包也可以按相同步骤打开。当前开发包以 macOS 27.2.1 构建，程序构建最低系统为 27.2，正式兼容范围后续另定。启动后点「打开图片」或「打开文件夹」，也可拖入一个文件或文件夹。
+从项目的 [GitHub Releases](https://github.com/wangwaing/PicSkim/releases) 下载 Mac 精简安装镜像。双击镜像，把 PicSkim 拖到「应用程序」或直接打开。系统要求以发行说明为准。启动后点「打开图片」或「打开文件夹」，也可拖入一个文件或文件夹。各版本的变更见 [更新日志](CHANGELOG.md)。
 
 - 打开文件夹先进入缩略图，双击图片进入单张。
 - 工具栏切换缩略图、单张和连续浏览。
@@ -22,5 +22,7 @@
 Mac：运行 `scripts/build-mac.sh`；打包运行 `scripts/package-mac.sh`。只安装 `cmake qtbase qtimageformats qtsvg` 即可，不需完整 Qt 套件。`QT_PREFIX` 可指定其他 Qt 安装。精简镜像使用官方 Qt macOS 6.12.1 SDK（包含 Qt Base、Qt SVG、Qt Image Formats）。将 `QT_PREFIX` 指向该 SDK 后运行 `scripts/package-mac.sh --compact`，构建输出默认位于 `build-compact/`，镜像采用 LZMA 压缩。
 
 Windows：安装含相应编译器套件的 Qt，CMake 指定其路径后构建 `PicSkim`，发布需使用 `windeployqt` 带上依赖。该路径尚待实际验证。
+
+每次发布先递增 `VERSION` 和 Mac 内部构建号，并追加更新日志。同一次发行的程序、镜像和 GitHub 标签使用相同的版本号。0.x 阶段按 0.2.0、0.3.0、0.4.0 依次发布。
 
 使用动态链接 Qt，未复制 qView、nomacs 或原版应用源码和图标。Qt 与随附组件的许可证随开发包保留，正式分发前仍需完成相应许可资料、签名和发布准备。

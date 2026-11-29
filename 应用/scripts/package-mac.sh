@@ -1,13 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-output="$root/../开发版/影见-PicSkim-0.1.0.dmg"
-volume="影见 PicSkim 0.1.0"
+read -r version < "$root/VERSION"
+output="$root/../开发版/影见-PicSkim-${version}.dmg"
+volume="影见 PicSkim ${version}"
 format=UDZO
 if [[ "${1:-}" == --compact && $# -eq 1 ]]; then
   : "${QT_PREFIX:?请将 QT_PREFIX 指向包含 Qt Base、Qt SVG 和 Qt Image Formats 的官方 Qt SDK。}"
-  output="$root/../开发版/影见-PicSkim-0.1.0-精简版.dmg"
-  volume="影见 PicSkim 0.1.0 精简版"
+  output="$root/../开发版/影见-PicSkim-${version}-精简版.dmg"
+  volume="影见 PicSkim ${version} 精简版"
   format=ULMO
   export LIGHTVIEW_BUILD_DIR="${LIGHTVIEW_BUILD_DIR:-$root/build-compact}"
 elif [[ $# -ne 0 ]]; then
@@ -22,6 +23,7 @@ stage="$work/volume"
 mkdir "$stage"
 bundle="$stage/PicSkim.app"
 ditto "${LIGHTVIEW_BUILD_DIR:-$root/build}/PicSkim.app" "$bundle"
+[[ "$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")" == "$version" ]]
 qt_prefix="${QT_PREFIX:-$(brew --prefix qtbase)}"
 if [[ "$format" == ULMO ]]; then
   "$qt_prefix/bin/macdeployqt" "$bundle"
@@ -57,6 +59,7 @@ else
   ditto "$root/许可证" "$stage/许可证"
 fi
 cp "$root/README.md" "$stage/使用说明.md"
+cp "$root/CHANGELOG.md" "$stage/更新日志.md"
 ln -s /Applications "$stage/Applications"
 hdiutil create -volname "$volume" -srcfolder "$stage" -format "$format" "$work/PicSkim.dmg"
 hdiutil verify "$work/PicSkim.dmg"
