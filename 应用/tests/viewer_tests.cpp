@@ -9,6 +9,10 @@
 #include <QLabel>
 #include <QDialog>
 #include <QTabWidget>
+#include <QDragEnterEvent>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QScrollBar>
 #include "imagelistmodel.h"
 #include "catalog.h"
 #include "imagecanvas.h"
@@ -33,6 +37,61 @@ private slots:
         }
         QVERIFY(hasVersion);
         QVERIFY(hasProjectLink);
+    }
+    void dropsImageInEveryView_data() {
+        QTest::addColumn<int>("mode");
+        QTest::addColumn<bool>("outerWindow");
+        QTest::newRow("outer window") << -1 << true;
+        QTest::newRow("empty canvas") << -1 << false;
+        QTest::newRow("single image") << 1 << false;
+        QTest::newRow("thumbnails") << 0 << false;
+        QTest::newRow("continuous") << 2 << false;
+    }
+    void dropsImageInEveryView() {
+        QFETCH(int, mode);
+        QFETCH(bool, outerWindow);
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const auto first = fixture.filePath("1.png");
+        const auto dropped = fixture.filePath("2.png");
+        QImage original(40, 20, QImage::Format_RGB32);
+        original.fill(Qt::red);
+        QVERIFY(original.save(first));
+        QImage replacement(81, 39, QImage::Format_RGB32);
+        replacement.fill(Qt::green);
+        QVERIFY(replacement.save(dropped));
+
+        MainWindow window;
+        window.show();
+        if (mode >= 0) {
+            QVERIFY(window.openPath(first));
+            window.setMode(mode);
+        }
+        QWidget *target = &window;
+        if (!outerWindow) {
+            auto *stack = qobject_cast<QStackedWidget *>(window.centralWidget());
+            QVERIFY(stack);
+            auto *view = qobject_cast<QAbstractScrollArea *>(stack->currentWidget());
+            QVERIFY(view);
+            target = view->viewport();
+        }
+        QVERIFY(target->acceptDrops());
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(dropped)});
+        const QPoint position(20, 20);
+        QDragEnterEvent enter(position, Qt::CopyAction | Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(target, &enter);
+        QVERIFY(enter.isAccepted());
+        QDragMoveEvent move(position, Qt::CopyAction | Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(target, &move);
+        QVERIFY(move.isAccepted());
+        QDropEvent drop(position, Qt::CopyAction | Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(target, &drop);
+        QVERIFY(drop.isAccepted());
+        QCOMPARE(drop.dropAction(), Qt::CopyAction);
+        QCOMPARE(window.mode(), 1);
+        QTRY_VERIFY(window.canvas()->hasImage());
+        QCOMPARE(window.canvas()->scene()->items().first()->boundingRect().size(), QSizeF(81, 39));
     }
     void opensJpeAndSvg() {
         QTemporaryDir fixture;
@@ -91,6 +150,26 @@ private slots:
         canvas.actualSize(); QCOMPARE(canvas.zoom(), 1.0);
         canvas.rotate(); QCOMPARE(canvas.rotation(), 90);
         canvas.setImage(image); QCOMPARE(canvas.rotation(), 0);
+    }
+    void dragsZoomedImageToPan() {
+        MainWindow window;
+        window.show();
+        auto *canvas = window.canvas();
+        QImage image(1600, 1200, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        canvas->setImage(image);
+        canvas->actualSize();
+        canvas->zoomBy(2);
+        QWidget *viewport = canvas->viewport();
+        const QPoint start = viewport->rect().center();
+        const QPoint end = start - QPoint(40, 30);
+        const QPoint scrollBefore(canvas->horizontalScrollBar()->value(), canvas->verticalScrollBar()->value());
+        QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, start);
+        QMouseEvent move(QEvent::MouseMove, end, viewport->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(viewport, &move);
+        QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, end);
+        QCOMPARE(canvas->horizontalScrollBar()->value(), scrollBefore.x() + 40);
+        QCOMPARE(canvas->verticalScrollBar()->value(), scrollBefore.y() + 30);
     }
     void thumbnailReadAndReset() {
         QTemporaryDir temp; QImage image(100, 200, QImage::Format_RGB32); image.fill(Qt::yellow);

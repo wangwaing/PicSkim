@@ -45,6 +45,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     list_->setStyleSheet("QListView {background:#17191d; border:0; padding:8px;}");
     delegate_=new ImageDelegate(model_,list_); list_->setItemDelegate(delegate_); stack_->addWidget(list_);
     canvas_=new ImageCanvas; stack_->addWidget(canvas_);
+    list_->viewport()->installEventFilter(this);
+    canvas_->viewport()->setAcceptDrops(true);
+    canvas_->viewport()->installEventFilter(this);
     status_=new QLabel; statusBar()->addWidget(status_,1);
     connect(modes_,&QComboBox::currentIndexChanged,this,&MainWindow::setMode);
     connect(list_,&QListView::doubleClicked,this,[this](const QModelIndex &index){catalog_.select(index.row());setMode(1);});
@@ -87,6 +90,22 @@ QDialog *MainWindow::createSettingsDialog(QWidget *associations, QWidget *update
     dialog->resize(500, 310);
     auto *layout = new QVBoxLayout(dialog);
     auto *tabs = new QTabWidget(dialog);
+#ifdef Q_OS_MACOS
+    auto *general = new QWidget(tabs);
+    auto *generalLayout = new QVBoxLayout(general);
+    auto *keepRunning = new QCheckBox("关闭窗口后在 Dock 保持运行", general);
+    keepRunning->setChecked(!QApplication::quitOnLastWindowClosed());
+    connect(keepRunning, &QCheckBox::toggled, general, [](bool enabled) {
+        QSettings().setValue(keepRunningInDockSetting, enabled);
+        QApplication::setQuitOnLastWindowClosed(!enabled);
+    });
+    generalLayout->addWidget(keepRunning);
+    auto *dockHint = new QLabel("开启后，点击 Dock 图标可重新打开窗口。按 ⌘Q 可彻底退出影见。", general);
+    dockHint->setWordWrap(true);
+    generalLayout->addWidget(dockHint);
+    generalLayout->addStretch();
+    tabs->addTab(general, "通用");
+#endif
     if (associations)
         tabs->addTab(associations, "文件关联");
     if (updates)
@@ -136,6 +155,8 @@ void MainWindow::setMode(int mode) {
         list_->setViewMode(mode==0?QListView::IconMode:QListView::ListMode);
         list_->setFlow(mode==0?QListView::LeftToRight:QListView::TopToBottom);
         list_->setWrapping(mode==0); list_->setMovement(QListView::Static); list_->setGridSize({});
+        // QListView's movement mode can reset the viewport's drop handling.
+        list_->viewport()->setAcceptDrops(true);
         stack_->setCurrentWidget(list_); list_->doItemsLayout();
         if(catalog_.current()>=0) list_->scrollTo(model_->index(catalog_.current()));
     }
@@ -172,6 +193,39 @@ void MainWindow::updateStatus() {
     if(mode_==1 && currentSize_.isValid())text+=QString("    %1 × %2    %3%").arg(currentSize_.width()).arg(currentSize_.height()).arg(qRound(canvas_->zoom()*100));
     status_->setText(text);
 }
-void MainWindow::dragEnterEvent(QDragEnterEvent *e) {if(e->mimeData()->hasUrls() && e->mimeData()->urls().first().isLocalFile())e->acceptProposedAction();}
-void MainWindow::dropEvent(QDropEvent *e) {if(e->mimeData()->hasUrls()){openPath(e->mimeData()->urls().first().toLocalFile());e->acceptProposedAction();}}
+bool MainWindow::handleFileDrag(QDropEvent *event) {
+    if (event->possibleActions().testFlag(Qt::CopyAction)) {
+        for (const auto &url : event->mimeData()->urls()) {
+            const QString path = url.toLocalFile();
+            if (path.isEmpty())
+                continue;
+            // Opening an image never moves the source file.
+            event->setDropAction(Qt::CopyAction);
+            event->accept();
+            if (event->type() == QEvent::Drop)
+                openPath(path);
+            return true;
+        }
+    }
+    event->ignore();
+    return false;
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
+    switch (event->type()) {
+    case QEvent::DragEnter:
+    case QEvent::DragMove:
+    case QEvent::Drop:
+        if (handleFileDrag(static_cast<QDropEvent *>(event)))
+            return true;
+        break;
+    default:
+        break;
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent *event) { handleFileDrag(event); }
+void MainWindow::dragMoveEvent(QDragMoveEvent *event) { handleFileDrag(event); }
+void MainWindow::dropEvent(QDropEvent *event) { handleFileDrag(event); }
 void MainWindow::closeEvent(QCloseEvent *e) {QSettings settings;settings.setValue("windowGeometry",saveGeometry());QMainWindow::closeEvent(e);}

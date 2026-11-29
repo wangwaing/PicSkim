@@ -14,6 +14,10 @@ class QComboBox;
 class QAction;
 class QDialog;
 class QMenu;
+class QDropEvent;
+#ifdef Q_OS_MACOS
+inline constexpr auto keepRunningInDockSetting = "mac/keepRunningInDock";
+#endif
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -25,10 +29,13 @@ public:
     int mode() const { return mode_; }
     ImageCanvas *canvas() const { return canvas_; }
 protected:
+    bool eventFilter(QObject *, QEvent *) override;
     void dragEnterEvent(QDragEnterEvent *) override;
+    void dragMoveEvent(QDragMoveEvent *) override;
     void dropEvent(QDropEvent *) override;
     void closeEvent(QCloseEvent *) override;
 private:
+    bool handleFileDrag(QDropEvent *);
     void choose(bool folder);
     void showCurrent();
     void step(int delta);

@@ -2,6 +2,7 @@
 #include <QDialog>
 #include <QFileOpenEvent>
 #include <QImageReader>
+#include <QSettings>
 #include <utility>
 #include "mainwindow.h"
 #ifdef Q_OS_MACOS
@@ -14,6 +15,13 @@ public:
     using QApplication::QApplication;
     void setWindow(MainWindow &mainWindow) {
         window = &mainWindow;
+#ifdef Q_OS_MACOS
+        // Qt Cocoa emits ApplicationActive on a Dock reopen, even when already active.
+        connect(this, &QGuiApplication::applicationStateChanged, &mainWindow, [this](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive && !window->isVisible() && !quitOnLastWindowClosed())
+                showMainWindow();
+        });
+#endif
         if (!pendingOpen.isEmpty()) {
             const QString path = std::exchange(pendingOpen, QString());
             openFromSystem(path);
@@ -37,6 +45,9 @@ protected:
 private:
     void openFromSystem(const QString &path) {
         window->openPath(path);
+        showMainWindow();
+    }
+    void showMainWindow() {
         if (window->isMinimized())
             window->showNormal();
         else
@@ -57,6 +68,7 @@ int main(int argc,char **argv) {
     QImageReader::setAllocationLimit(256);
     MainWindow window;
 #ifdef Q_OS_MACOS
+    app.setQuitOnLastWindowClosed(!QSettings().value(keepRunningInDockSetting, true).toBool());
     MacUpdater::addMenus(window);
     QTimer::singleShot(0, &app, MacUpdater::start);
     QTimer::singleShot(0, &app, MacAssociations::registerIfEnabled);
