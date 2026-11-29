@@ -1,6 +1,8 @@
 #pragma once
 #include <QMainWindow>
+#include <QPointer>
 #include <QThreadPool>
+#include <functional>
 #include "catalog.h"
 class ImageCanvas;
 class ImageListModel;
@@ -11,13 +13,14 @@ class QLabel;
 class QComboBox;
 class QAction;
 class QDialog;
+class QMenu;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     bool openPath(const QString &path);
-    QAction *addAboutMenu();
-    QDialog *createAboutDialog(QWidget *options = nullptr);
+    QMenu *addSettingsMenus(std::function<QDialog *()> makeDialog);
+    QDialog *createSettingsDialog(QWidget *associations = nullptr, QWidget *updates = nullptr);
     void setMode(int mode);
     int mode() const { return mode_; }
     ImageCanvas *canvas() const { return canvas_; }
@@ -38,6 +41,7 @@ private:
     QStackedWidget *stack_;
     QComboBox *modes_;
     QLabel *status_;
+    QPointer<QDialog> settingsDialog_;
     QAction *previous_, *next_, *zoomIn_, *zoomOut_, *fit_, *actual_, *rotate_;
     QThreadPool decodePool_;
     int mode_=0, loadGeneration_=0;

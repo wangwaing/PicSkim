@@ -8,10 +8,10 @@ project(PicSkim VERSION ${picskim_version} LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent Test)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent Svg Test)
 add_library(viewer STATIC src/catalog.cpp src/imagecanvas.cpp src/imagelistmodel.cpp src/mainwindow.cpp)
 target_include_directories(viewer PUBLIC src)
-target_link_libraries(viewer PUBLIC Qt6::Widgets Qt6::Concurrent)
+target_link_libraries(viewer PUBLIC Qt6::Widgets Qt6::Concurrent Qt6::Svg)
 qt_add_executable(PicSkim MACOSX_BUNDLE WIN32 src/main.cpp)
 target_link_libraries(PicSkim PRIVATE viewer)
 target_compile_definitions(PicSkim PRIVATE PICSKIM_VERSION="${PROJECT_VERSION}")
@@ -19,7 +19,7 @@ set_target_properties(PicSkim PROPERTIES
   MACOSX_BUNDLE_GUI_IDENTIFIER "local.lightview.viewer"
   MACOSX_BUNDLE_BUNDLE_NAME "影见 PicSkim"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
-  MACOSX_BUNDLE_BUNDLE_VERSION "3"
+  MACOSX_BUNDLE_BUNDLE_VERSION "4"
 )
 if(APPLE)
   enable_language(OBJCXX)
@@ -27,9 +27,12 @@ if(APPLE)
   find_library(SPARKLE_FRAMEWORK Sparkle PATHS "${SPARKLE_ROOT}" NO_DEFAULT_PATH REQUIRED)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS macos/update-public-key.txt)
   file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/macos/update-public-key.txt" PICSKIM_UPDATE_PUBLIC_KEY LIMIT_COUNT 1)
-  target_sources(PicSkim PRIVATE src/macupdater.mm)
-  set_source_files_properties(src/macupdater.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-  target_link_libraries(PicSkim PRIVATE "${SPARKLE_FRAMEWORK}" "-framework AppKit")
+  target_sources(viewer PRIVATE src/macimageio.cpp)
+  target_link_libraries(viewer PRIVATE "-framework ImageIO" "-framework CoreFoundation" "-framework CoreGraphics")
+  target_sources(PicSkim PRIVATE src/macupdater.mm src/macassociations.mm)
+  set_source_files_properties(src/macupdater.mm src/macassociations.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(PicSkim PRIVATE "${SPARKLE_FRAMEWORK}" "-framework AppKit"
+    "-framework CoreServices" "-framework UniformTypeIdentifiers")
   set_target_properties(PicSkim PROPERTIES
     MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in"
     BUILD_RPATH "@executable_path/../Frameworks"

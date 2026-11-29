@@ -1,8 +1,10 @@
 #include "mainwindow.h"
 #include "imagecanvas.h"
 #include "imagelistmodel.h"
+#include <QLoggingCategory>
 #include <QtWidgets>
 #include <QtConcurrent>
+Q_LOGGING_CATEGORY(imageOpenLog, "picskim.imageopen", QtWarningMsg)
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setWindowTitle("影见 PicSkim · 开发版"); resize(1100,760); setAcceptDrops(true); decodePool_.setMaxThreadCount(1);
     auto *bar=addToolBar("浏览"); bar->setMovable(false); bar->setIconSize({20,20});
@@ -56,33 +58,57 @@ void MainWindow::choose(bool folder) {
     QString path = folder ? QFileDialog::getExistingDirectory(this,"打开图片文件夹",catalog_.directory()) : QFileDialog::getOpenFileName(this,"打开图片",catalog_.directory(),"图片文件 (*)");
     if(!path.isEmpty()) openPath(path);
 }
-QAction *MainWindow::addAboutMenu() {
+QMenu *MainWindow::addSettingsMenus(std::function<QDialog *()> makeDialog) {
     auto *help = menuBar()->addMenu("帮助");
+    auto showSettings = [this, makeDialog = std::move(makeDialog)](bool showAbout) {
+        if (!settingsDialog_)
+            settingsDialog_ = makeDialog();
+        if (showAbout) {
+            auto *tabs = settingsDialog_->findChild<QTabWidget *>();
+            tabs->setCurrentIndex(tabs->count() - 1);
+        }
+        settingsDialog_->show();
+        settingsDialog_->raise();
+        settingsDialog_->activateWindow();
+    };
+    auto *settings = help->addAction("设置…");
+    settings->setShortcut(QKeySequence::Preferences);
+    settings->setMenuRole(QAction::PreferencesRole);
+    connect(settings, &QAction::triggered, this, [showSettings] { showSettings(false); });
     auto *about = help->addAction("关于影见 PicSkim");
     about->setMenuRole(QAction::AboutRole);
-    return about;
+    connect(about, &QAction::triggered, this, [showSettings] { showSettings(true); });
+    return help;
 }
-QDialog *MainWindow::createAboutDialog(QWidget *options) {
+QDialog *MainWindow::createSettingsDialog(QWidget *associations, QWidget *updates) {
     auto *dialog = new QDialog(this);
-    dialog->setWindowTitle("关于影见 PicSkim");
+    dialog->setWindowTitle("影见 PicSkim 设置");
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowModality(Qt::WindowModal);
-
+    dialog->resize(500, 310);
     auto *layout = new QVBoxLayout(dialog);
-    auto *title = new QLabel("影见 PicSkim", dialog);
+    auto *tabs = new QTabWidget(dialog);
+    if (associations)
+        tabs->addTab(associations, "文件关联");
+    if (updates)
+        tabs->addTab(updates, "更新");
+
+    auto *about = new QWidget(tabs);
+    auto *aboutLayout = new QVBoxLayout(about);
+    auto *title = new QLabel("影见 PicSkim", about);
     auto font = title->font();
     font.setPointSize(font.pointSize() + 4);
     font.setBold(true);
     title->setFont(font);
-    layout->addWidget(title);
-    layout->addWidget(new QLabel("当前版本 " + QCoreApplication::applicationVersion(), dialog));
-    auto *link = new QLabel("<a href=\"https://github.com/wangwaing/PicSkim\">在 GitHub 查看影见 PicSkim</a>", dialog);
+    aboutLayout->addWidget(title);
+    aboutLayout->addWidget(new QLabel("当前版本 " + QCoreApplication::applicationVersion(), about));
+    auto *link = new QLabel("<a href=\"https://github.com/wangwaing/PicSkim\">在 GitHub 查看影见 PicSkim</a>", about);
     link->setTextFormat(Qt::RichText);
     link->setTextInteractionFlags(Qt::TextBrowserInteraction);
     link->setOpenExternalLinks(true);
-    layout->addWidget(link);
-    if (options)
-        layout->addWidget(options);
+    aboutLayout->addWidget(link);
+    aboutLayout->addStretch();
+    tabs->addTab(about, "关于");
+    layout->addWidget(tabs);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
     connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
@@ -126,7 +152,12 @@ void MainWindow::showCurrent() {
         if(watcher->isCanceled()) { watcher->deleteLater(); return; }
         const auto result=watcher->result(); watcher->deleteLater(); if(generation!=loadGeneration_)return;
         if(result.first.isNull())canvas_->setMessage(result.second,true);
-        else {currentSize_=result.first.size();loadedPath_=path;canvas_->setImage(result.first);}
+        else {
+            currentSize_ = result.first.size();
+            loadedPath_ = path;
+            canvas_->setImage(result.first);
+            qCDebug(imageOpenLog) << "Displayed" << QFileInfo(path).suffix() << currentSize_;
+        }
         updateStatus();
     });
     watcher->setFuture(QtConcurrent::run(&decodePool_,[path]{QString error;QImage image=readImage(path,&error);return Result(image,error);}));

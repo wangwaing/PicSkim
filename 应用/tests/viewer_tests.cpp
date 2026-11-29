@@ -8,6 +8,7 @@
 #include <QGraphicsItem>
 #include <QLabel>
 #include <QDialog>
+#include <QTabWidget>
 #include "imagelistmodel.h"
 #include "catalog.h"
 #include "imagecanvas.h"
@@ -15,20 +16,46 @@
 class ViewerTests : public QObject {
     Q_OBJECT
 private slots:
-    void aboutShowsRunningVersionAndProjectLink() {
+    void settingsKeepsAboutLastAndShowsRunningVersion() {
         const auto originalVersion = QCoreApplication::applicationVersion();
-        QCoreApplication::setApplicationVersion("0.3.0");
+        QCoreApplication::setApplicationVersion("0.4.0");
         MainWindow window;
-        const std::unique_ptr<QDialog> dialog(window.createAboutDialog());
+        const std::unique_ptr<QDialog> dialog(window.createSettingsDialog(new QWidget, new QWidget));
         QCoreApplication::setApplicationVersion(originalVersion);
         bool hasVersion = false, hasProjectLink = false;
-        for (const auto *label : dialog->findChildren<QLabel *>()) {
-            hasVersion |= label->text().contains("0.3.0");
+        auto *tabs = dialog->findChild<QTabWidget *>();
+        QVERIFY(tabs);
+        QCOMPARE(tabs->tabText(tabs->count() - 1), QString("关于"));
+        for (const auto *label : tabs->widget(tabs->count() - 1)->findChildren<QLabel *>()) {
+            hasVersion |= label->text().contains("0.4.0");
             hasProjectLink |= label->openExternalLinks() &&
                 label->text().contains("https://github.com/wangwaing/PicSkim");
         }
         QVERIFY(hasVersion);
         QVERIFY(hasProjectLink);
+    }
+    void opensJpeAndSvg() {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const QString jpeg = fixture.filePath(".照片.jpe");
+        QImage raster(64, 32, QImage::Format_RGB32);
+        raster.fill(Qt::green);
+        QVERIFY(raster.save(jpeg, "JPEG"));
+        Catalog catalog;
+        QVERIFY(catalog.open(jpeg));
+        QCOMPARE(catalog.currentPath(), jpeg);
+        QCOMPARE(readImage(jpeg).size(), QSize(64, 32));
+
+        QFile svg(fixture.filePath("矢量.svg"));
+        QVERIFY(svg.open(QIODevice::WriteOnly));
+        svg.write("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"80\" height=\"40\">"
+                  "<rect width=\"40\" height=\"40\" fill=\"red\"/></svg>");
+        svg.close();
+        QVERIFY(catalog.open(svg.fileName()));
+        const auto preview = readImage(svg.fileName(), nullptr, 20);
+        QCOMPARE(preview.size(), QSize(20, 10));
+        QCOMPARE(preview.pixelColor(4, 5), QColor(Qt::red));
+        QCOMPARE(preview.pixelColor(16, 5).alpha(), 0);
     }
     void directoryAndSelection() {
         QTemporaryDir temp;

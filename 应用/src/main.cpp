@@ -1,21 +1,51 @@
 #include <QApplication>
-#include <QAction>
 #include <QDialog>
 #include <QFileOpenEvent>
 #include <QImageReader>
+#include <utility>
 #include "mainwindow.h"
 #ifdef Q_OS_MACOS
 #include <QTimer>
 #include "macupdater.h"
+#include "macassociations.h"
 #endif
 class Application : public QApplication {
 public:
     using QApplication::QApplication;
-    MainWindow *window=nullptr;
+    void setWindow(MainWindow &mainWindow) {
+        window = &mainWindow;
+        if (!pendingOpen.isEmpty()) {
+            const QString path = std::exchange(pendingOpen, QString());
+            openFromSystem(path);
+        }
+    }
+protected:
     bool event(QEvent *event) override {
-        if(event->type()==QEvent::FileOpen && window) {window->openPath(static_cast<QFileOpenEvent *>(event)->file());window->show();window->raise();return true;}
+        if (event->type() == QEvent::FileOpen) {
+            const auto *fileEvent = static_cast<QFileOpenEvent *>(event);
+            const QString path = fileEvent->file().isEmpty() ? fileEvent->url().toLocalFile() : fileEvent->file();
+            if (!path.isEmpty()) {
+                if (window)
+                    openFromSystem(path);
+                else
+                    pendingOpen = path;
+            }
+            return true;
+        }
         return QApplication::event(event);
     }
+private:
+    void openFromSystem(const QString &path) {
+        window->openPath(path);
+        if (window->isMinimized())
+            window->showNormal();
+        else
+            window->show();
+        window->raise();
+        window->activateWindow();
+    }
+    QPointer<MainWindow> window;
+    QString pendingOpen;
 };
 int main(int argc,char **argv) {
     Application app(argc,argv);
@@ -25,16 +55,17 @@ int main(int argc,char **argv) {
     app.setApplicationDisplayName("影见 PicSkim");
     app.setApplicationVersion(PICSKIM_VERSION);
     QImageReader::setAllocationLimit(256);
-    MainWindow window; app.window=&window;
+    MainWindow window;
 #ifdef Q_OS_MACOS
     MacUpdater::addMenus(window);
     QTimer::singleShot(0, &app, MacUpdater::start);
+    QTimer::singleShot(0, &app, MacAssociations::registerIfEnabled);
 #else
-    QObject::connect(window.addAboutMenu(), &QAction::triggered, &window, [&window] {
-        window.createAboutDialog()->show();
-    });
+    window.addSettingsMenus([&window] { return window.createSettingsDialog(); });
 #endif
+    app.setWindow(window);
     window.show();
-    if(app.arguments().size()>1)window.openPath(app.arguments().at(1));
+    if (app.arguments().size() > 1 && !app.arguments().at(1).startsWith('-'))
+        window.openPath(app.arguments().at(1));
     return app.exec();
 }

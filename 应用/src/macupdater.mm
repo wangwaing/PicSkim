@@ -1,11 +1,11 @@
 #include "macupdater.h"
 #include "mainwindow.h"
+#include "macassociations.h"
 
 #import <AppKit/AppKit.h>
 #import <Sparkle/Sparkle.h>
 
 #include <QCheckBox>
-#include <QDialog>
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
@@ -87,41 +87,40 @@ void MacUpdater::start() {
         qInfo() << "PicSkim updater started. Automatic download:" << controller.updater.automaticallyDownloadsUpdates;
 }
 
+namespace {
+QWidget *createUpdatePage(MainWindow &window) {
+    auto *page = new QWidget;
+    auto *layout = new QVBoxLayout(page);
+    auto *autoUpdate = new QCheckBox("自动下载新版并安装替换旧版", page);
+    const bool available = updaterStarted && canReplaceBundle();
+    autoUpdate->setEnabled(available);
+    autoUpdate->setChecked(available && controller.updater.automaticallyDownloadsUpdates);
+    layout->addWidget(autoUpdate);
+    QString hintText = "开启后，已下载的新版本会在退出应用时安装。";
+    if (!available)
+        hintText = canReplaceBundle() ? "更新服务暂不可用，可以在 GitHub 手动下载。"
+                                      : "将应用移到「应用程序」后即可启用自动更新。";
+    if (!pendingVersion.isEmpty())
+        hintText = QString("新版 %1 已安排在退出时安装。此开关影响后续更新。").arg(pendingVersion);
+    auto *hint = new QLabel(hintText, page);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    auto *button = new QPushButton("检查更新…", page);
+    layout->addWidget(button, 0, Qt::AlignLeft);
+    layout->addStretch();
+    QObject::connect(autoUpdate, &QCheckBox::toggled, page, [](bool enabled) {
+        controller.updater.automaticallyDownloadsUpdates = enabled;
+    });
+    QObject::connect(button, &QPushButton::clicked, page, [&window] { checkForUpdates(window); });
+    return page;
+}
+}
+
 void MacUpdater::addMenus(MainWindow &window) {
     mainWindow = &window;
-    auto *about = window.addAboutMenu();
-    auto *help = static_cast<QMenu *>(about->parent());
+    auto *help = window.addSettingsMenus([&window] {
+        return window.createSettingsDialog(MacAssociations::createPage(), createUpdatePage(window));
+    });
     auto *check = help->addAction("检查更新…");
     QObject::connect(check, &QAction::triggered, &window, [&window] { checkForUpdates(window); });
-    QObject::connect(about, &QAction::triggered, &window, [&window] {
-        auto *options = new QWidget;
-        auto *layout = new QVBoxLayout(options);
-        layout->setContentsMargins(0, 0, 0, 0);
-        auto *autoUpdate = new QCheckBox("自动下载新版并安装替换旧版", options);
-        const bool available = updaterStarted && canReplaceBundle();
-        autoUpdate->setEnabled(available);
-        autoUpdate->setChecked(available && controller.updater.automaticallyDownloadsUpdates);
-        layout->addWidget(autoUpdate);
-        QString hintText = "开启后，已下载的新版本会在退出应用时安装。";
-        if (!available)
-            hintText = canReplaceBundle() ? "更新服务暂不可用，可以在 GitHub 手动下载。"
-                                          : "将应用移到「应用程序」后即可启用自动更新。";
-        if (!pendingVersion.isEmpty())
-            hintText = QString("新版 %1 已安排在退出时安装。此开关影响后续更新。").arg(pendingVersion);
-        auto *hint = new QLabel(hintText, options);
-        hint->setWordWrap(true);
-        layout->addWidget(hint);
-        auto *button = new QPushButton("检查更新…", options);
-        layout->addWidget(button, 0, Qt::AlignLeft);
-
-        auto *dialog = window.createAboutDialog(options);
-        QObject::connect(autoUpdate, &QCheckBox::toggled, dialog, [](bool enabled) {
-            controller.updater.automaticallyDownloadsUpdates = enabled;
-        });
-        QObject::connect(button, &QPushButton::clicked, dialog, [&window, dialog] {
-            dialog->close();
-            checkForUpdates(window);
-        });
-        dialog->show();
-    });
 }
