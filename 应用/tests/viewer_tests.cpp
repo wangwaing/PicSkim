@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QGraphicsItem>
 #include <QLabel>
+#include <QDialog>
 #include "imagelistmodel.h"
 #include "catalog.h"
 #include "imagecanvas.h"
@@ -14,6 +15,21 @@
 class ViewerTests : public QObject {
     Q_OBJECT
 private slots:
+    void aboutShowsRunningVersionAndProjectLink() {
+        const auto originalVersion = QCoreApplication::applicationVersion();
+        QCoreApplication::setApplicationVersion("0.3.0");
+        MainWindow window;
+        const std::unique_ptr<QDialog> dialog(window.createAboutDialog());
+        QCoreApplication::setApplicationVersion(originalVersion);
+        bool hasVersion = false, hasProjectLink = false;
+        for (const auto *label : dialog->findChildren<QLabel *>()) {
+            hasVersion |= label->text().contains("0.3.0");
+            hasProjectLink |= label->openExternalLinks() &&
+                label->text().contains("https://github.com/wangwaing/PicSkim");
+        }
+        QVERIFY(hasVersion);
+        QVERIFY(hasProjectLink);
+    }
     void directoryAndSelection() {
         QTemporaryDir temp;
         for (auto name : {"图10.png", "图2.png", "图1.png"}) {

@@ -54,6 +54,7 @@ if [[ "$format" == ULMO ]]; then
   mkdir "$stage/许可证"
   ditto "$root/许可证/Qt-LGPL-3.0.txt" "$stage/许可证/Qt-LGPL-3.0.txt"
   ditto "$root/许可证/Qt-GPL-3.0.txt" "$stage/许可证/Qt-GPL-3.0.txt"
+  ditto "$root/许可证/Sparkle-LICENSE.txt" "$stage/许可证/Sparkle-LICENSE.txt"
   ditto "$root/许可证/精简版说明.md" "$stage/许可证/精简版说明.md"
 else
   ditto "$root/许可证" "$stage/许可证"

@@ -10,11 +10,14 @@ class QStackedWidget;
 class QLabel;
 class QComboBox;
 class QAction;
+class QDialog;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     bool openPath(const QString &path);
+    QAction *addAboutMenu();
+    QDialog *createAboutDialog(QWidget *options = nullptr);
     void setMode(int mode);
     int mode() const { return mode_; }
     ImageCanvas *canvas() const { return canvas_; }

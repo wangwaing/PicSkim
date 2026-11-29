@@ -19,9 +19,28 @@ set_target_properties(PicSkim PROPERTIES
   MACOSX_BUNDLE_GUI_IDENTIFIER "local.lightview.viewer"
   MACOSX_BUNDLE_BUNDLE_NAME "影见 PicSkim"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
-  MACOSX_BUNDLE_BUNDLE_VERSION "2"
+  MACOSX_BUNDLE_BUNDLE_VERSION "3"
 )
 if(APPLE)
+  enable_language(OBJCXX)
+  set(SPARKLE_ROOT "$ENV{SPARKLE_ROOT}" CACHE PATH "Extracted Sparkle 2.10.1 SDK")
+  find_library(SPARKLE_FRAMEWORK Sparkle PATHS "${SPARKLE_ROOT}" NO_DEFAULT_PATH REQUIRED)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS macos/update-public-key.txt)
+  file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/macos/update-public-key.txt" PICSKIM_UPDATE_PUBLIC_KEY LIMIT_COUNT 1)
+  target_sources(PicSkim PRIVATE src/macupdater.mm)
+  set_source_files_properties(src/macupdater.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(PicSkim PRIVATE "${SPARKLE_FRAMEWORK}" "-framework AppKit")
+  set_target_properties(PicSkim PROPERTIES
+    MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macos/Info.plist.in"
+    BUILD_RPATH "@executable_path/../Frameworks"
+    OBJCXX_STANDARD 17
+    OBJCXX_STANDARD_REQUIRED TRUE
+  )
+  add_custom_command(TARGET PicSkim POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_BUNDLE_DIR:PicSkim>/Contents/Frameworks"
+    COMMAND /usr/bin/ditto "${SPARKLE_FRAMEWORK}" "$<TARGET_BUNDLE_DIR:PicSkim>/Contents/Frameworks/Sparkle.framework"
+    VERBATIM
+  )
   set(picskim_icon "${CMAKE_CURRENT_SOURCE_DIR}/素材/PicSkim.icns")
   set_source_files_properties("${picskim_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
   target_sources(PicSkim PRIVATE "${picskim_icon}")

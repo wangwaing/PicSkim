@@ -56,6 +56,39 @@ void MainWindow::choose(bool folder) {
     QString path = folder ? QFileDialog::getExistingDirectory(this,"打开图片文件夹",catalog_.directory()) : QFileDialog::getOpenFileName(this,"打开图片",catalog_.directory(),"图片文件 (*)");
     if(!path.isEmpty()) openPath(path);
 }
+QAction *MainWindow::addAboutMenu() {
+    auto *help = menuBar()->addMenu("帮助");
+    auto *about = help->addAction("关于影见 PicSkim");
+    about->setMenuRole(QAction::AboutRole);
+    return about;
+}
+QDialog *MainWindow::createAboutDialog(QWidget *options) {
+    auto *dialog = new QDialog(this);
+    dialog->setWindowTitle("关于影见 PicSkim");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowModality(Qt::WindowModal);
+
+    auto *layout = new QVBoxLayout(dialog);
+    auto *title = new QLabel("影见 PicSkim", dialog);
+    auto font = title->font();
+    font.setPointSize(font.pointSize() + 4);
+    font.setBold(true);
+    title->setFont(font);
+    layout->addWidget(title);
+    layout->addWidget(new QLabel("当前版本 " + QCoreApplication::applicationVersion(), dialog));
+    auto *link = new QLabel("<a href=\"https://github.com/wangwaing/PicSkim\">在 GitHub 查看影见 PicSkim</a>", dialog);
+    link->setTextFormat(Qt::RichText);
+    link->setTextInteractionFlags(Qt::TextBrowserInteraction);
+    link->setOpenExternalLinks(true);
+    layout->addWidget(link);
+    if (options)
+        layout->addWidget(options);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    return dialog;
+}
 bool MainWindow::openPath(const QString &path) {
     if(!catalog_.open(path)) { QMessageBox::warning(this,"无法打开",catalog_.error()); return false; }
     ++loadGeneration_; decodePool_.clear(); loadedPath_.clear(); currentSize_={};
