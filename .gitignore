@@ -1,2 +1,4 @@
-.DS_Store
+build/
+build-compact/
 开发版/
+.DS_Store

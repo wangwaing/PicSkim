@@ -1,13 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+output_dir="$root/开发版"
+if [[ "${root##*/}" == 应用 && -f "$root/../项目记录.md" ]]; then
+  output_dir="$root/../开发版"
+fi
 read -r version < "$root/VERSION"
-output="$root/../开发版/影见-PicSkim-${version}.dmg"
+output="$output_dir/影见-PicSkim-${version}.dmg"
 volume="影见 PicSkim ${version}"
 format=UDZO
 if [[ "${1:-}" == --compact && $# -eq 1 ]]; then
   : "${QT_PREFIX:?请将 QT_PREFIX 指向包含 Qt Base、Qt SVG 和 Qt Image Formats 的官方 Qt SDK。}"
-  output="$root/../开发版/影见-PicSkim-${version}-精简版.dmg"
+  output="$output_dir/影见-PicSkim-${version}-精简版.dmg"
   volume="影见 PicSkim ${version} 精简版"
   format=ULMO
   export LIGHTVIEW_BUILD_DIR="${LIGHTVIEW_BUILD_DIR:-$root/build-compact}"
