@@ -12,7 +12,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
         auto *action=bar->addAction(name); action->setShortcut(key); connect(action,&QAction::triggered,this,fn); return action;
     };
     auto *file=menuBar()->addMenu("文件");
-    file->addAction(add("打开图片",QKeySequence::Open,[this]{choose(false);}));
+    file->addAction(add("打开图片",QKeySequence::Open,[this]{chooseImage();}));
     file->addAction(add("打开文件夹",QKeySequence("Ctrl+Shift+O"),[this]{choose(true);}));
     bar->addSeparator();
     previous_=add("上一张",QKeySequence(Qt::Key_Left),[this]{step(-1);});
@@ -54,12 +54,52 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     connect(list_->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &index){if(index.isValid()){catalog_.select(index.row());updateStatus();}});
     connect(model_,&QAbstractItemModel::dataChanged,list_,[this]{if(mode_==2)list_->doItemsLayout();list_->viewport()->update();});
     connect(canvas_,&ImageCanvas::zoomChanged,this,&MainWindow::updateStatus);
+#ifdef Q_OS_MACOS
+    connect(canvas_, &ImageCanvas::openImageRequested, this, [this] {
+        if (catalog_.current() < 0 || !canvas_->error().isEmpty())
+            chooseImage();
+    });
+    connect(canvas_, &ImageCanvas::closeImageRequested, this, &MainWindow::close);
+#endif
     QSettings settings; restoreGeometry(settings.value("windowGeometry").toByteArray());
-    setMode(0); stack_->setCurrentWidget(canvas_); updateStatus();
+    setMode(0);
 }
+void MainWindow::chooseImage() { choose(false); }
+
 void MainWindow::choose(bool folder) {
-    QString path = folder ? QFileDialog::getExistingDirectory(this,"打开图片文件夹",catalog_.directory()) : QFileDialog::getOpenFileName(this,"打开图片",catalog_.directory(),"图片文件 (*)");
-    if(!path.isEmpty()) openPath(path);
+    if (fileDialog_)
+        return;
+    auto *dialog = new QFileDialog(this, folder ? "打开图片文件夹" : "打开文件", catalog_.directory());
+    fileDialog_ = dialog;
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setFileMode(folder ? QFileDialog::Directory : QFileDialog::ExistingFile);
+    if (folder)
+        dialog->setOption(QFileDialog::ShowDirsOnly);
+    connect(dialog, &QFileDialog::finished, this, [this, dialog](int result) {
+        fileDialog_.clear();
+        if (result != QDialog::Accepted || dialog->selectedFiles().isEmpty())
+            return;
+        show();
+        raise();
+        activateWindow();
+        openPath(dialog->selectedFiles().first());
+    });
+    if (isVisible())
+        dialog->open();
+    else
+        dialog->show(); // Cocoa needs a non-modal panel when there is no visible parent.
+}
+
+void MainWindow::clearImage() {
+    ++loadGeneration_;
+    decodePool_.clear();
+    catalog_ = Catalog{};
+    model_->setFiles({});
+    loadedPath_.clear();
+    currentSize_ = {};
+    setWindowTitle("影见 PicSkim · 开发版");
+    canvas_->showPlaceholder();
+    setMode(0);
 }
 QMenu *MainWindow::addSettingsMenus(std::function<QDialog *()> makeDialog) {
     auto *help = menuBar()->addMenu("帮助");
@@ -135,6 +175,8 @@ QDialog *MainWindow::createSettingsDialog(QWidget *associations, QWidget *update
     return dialog;
 }
 bool MainWindow::openPath(const QString &path) {
+    if (fileDialog_)
+        fileDialog_->reject();
     if(!catalog_.open(path)) { QMessageBox::warning(this,"无法打开",catalog_.error()); return false; }
     ++loadGeneration_; decodePool_.clear(); loadedPath_.clear(); currentSize_={};
     model_->setFiles(catalog_.files());
@@ -147,7 +189,14 @@ bool MainWindow::openPath(const QString &path) {
 void MainWindow::setMode(int mode) {
     if(mode<0 || mode>2) return;
     mode_=mode; const QSignalBlocker blocker(modes_); modes_->setCurrentIndex(mode);
-    if(mode==1) {stack_->setCurrentWidget(canvas_); showCurrent();}
+    if (catalog_.files().isEmpty()) {
+        stack_->setCurrentWidget(canvas_);
+        updateStatus();
+        return;
+    }
+    if (catalog_.files().isEmpty()) {
+        stack_->setCurrentWidget(canvas_);
+    } else if(mode==1) {stack_->setCurrentWidget(canvas_); showCurrent();}
     else {
         model_->setPreviewSize(mode==2?1600:384);
         if(catalog_.current()>=0)list_->setCurrentIndex(model_->index(catalog_.current()));
@@ -228,4 +277,12 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
 void MainWindow::dragEnterEvent(QDragEnterEvent *event) { handleFileDrag(event); }
 void MainWindow::dragMoveEvent(QDragMoveEvent *event) { handleFileDrag(event); }
 void MainWindow::dropEvent(QDropEvent *event) { handleFileDrag(event); }
-void MainWindow::closeEvent(QCloseEvent *e) {QSettings settings;settings.setValue("windowGeometry",saveGeometry());QMainWindow::closeEvent(e);}
+void MainWindow::closeEvent(QCloseEvent *event) {
+    QMainWindow::closeEvent(event);
+    if (!event->isAccepted())
+        return;
+    QSettings().setValue("windowGeometry", saveGeometry());
+    if (fileDialog_)
+        fileDialog_->reject();
+    clearImage();
+}

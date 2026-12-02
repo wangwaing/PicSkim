@@ -5,6 +5,7 @@
 #include <QListView>
 #include <QStackedWidget>
 #include <QFileInfo>
+#include <QFileDialog>
 #include <QGraphicsItem>
 #include <QLabel>
 #include <QDialog>
@@ -151,7 +152,33 @@ private slots:
         canvas.rotate(); QCOMPARE(canvas.rotation(), 90);
         canvas.setImage(image); QCOMPARE(canvas.rotation(), 0);
     }
-    void dragsZoomedImageToPan() {
+#ifdef Q_OS_MACOS
+    void dragsWindowFromZoomedImage() {
+        MainWindow window;
+        window.show();
+        auto *canvas = window.canvas();
+        QImage image(1600, 1200, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        canvas->setImage(image);
+        canvas->actualSize();
+        canvas->zoomBy(2);
+        QWidget *viewport = canvas->viewport();
+        const QPoint start = viewport->rect().center();
+        const QPoint delta(-40, -30);
+        const QPoint windowBefore = window.pos();
+        const int scrollBefore = canvas->horizontalScrollBar()->value();
+        QCOMPARE(viewport->cursor().shape(), Qt::ArrowCursor);
+        QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, start);
+        QCOMPARE(viewport->cursor().shape(), Qt::ArrowCursor);
+        QCOMPARE(window.pos(), windowBefore);
+        QMouseEvent move(QEvent::MouseMove, start + delta, viewport->mapToGlobal(start + delta),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(viewport, &move);
+        QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, start);
+        QCOMPARE(window.pos(), windowBefore + delta);
+        QCOMPARE(canvas->horizontalScrollBar()->value(), scrollBefore);
+    }
+    void optionDragPansZoomedImage() {
         MainWindow window;
         window.show();
         auto *canvas = window.canvas();
@@ -164,13 +191,102 @@ private slots:
         const QPoint start = viewport->rect().center();
         const QPoint end = start - QPoint(40, 30);
         const QPoint scrollBefore(canvas->horizontalScrollBar()->value(), canvas->verticalScrollBar()->value());
-        QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, start);
-        QMouseEvent move(QEvent::MouseMove, end, viewport->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        const QPoint windowBefore = window.pos();
+        QTest::mousePress(viewport, Qt::LeftButton, Qt::ControlModifier, start);
+        QMouseEvent move(QEvent::MouseMove, end, viewport->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, Qt::ControlModifier);
         QApplication::sendEvent(viewport, &move);
-        QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, end);
+        QTest::mouseRelease(viewport, Qt::LeftButton, Qt::ControlModifier, end);
         QCOMPARE(canvas->horizontalScrollBar()->value(), scrollBefore.x() + 40);
         QCOMPARE(canvas->verticalScrollBar()->value(), scrollBefore.y() + 30);
+        QCOMPARE(window.pos(), windowBefore);
     }
+    void emptyWindowDoubleClickOpensFileChooser() {
+        MainWindow window;
+        window.show();
+        QTest::mouseDClick(window.canvas()->viewport(), Qt::LeftButton);
+        auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        QVERIFY(chooser);
+        chooser->reject();
+        QVERIFY(window.isVisible());
+        QVERIFY(!window.canvas()->hasImage());
+    }
+    void imageClickClosesWindowAndClearsImage_data() {
+        QTest::addColumn<int>("gesture");
+        QTest::newRow("double click") << 0;
+        QTest::newRow("middle click") << 1;
+        QTest::newRow("window close") << 2;
+    }
+    void imageClickClosesWindowAndClearsImage() {
+        QFETCH(int, gesture);
+        QTemporaryDir fixture;
+        QImage image(240, 120, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        const QString path = fixture.filePath("picture.png");
+        QVERIFY(image.save(path));
+        MainWindow window;
+        window.show();
+        const QString emptyTitle = window.windowTitle();
+        QVERIFY(window.openPath(path));
+        QTRY_VERIFY(window.canvas()->hasImage());
+        QWidget *viewport = window.canvas()->viewport();
+        const QPoint center = viewport->rect().center();
+        if (gesture == 2)
+            window.close();
+        else if (gesture == 1)
+            QTest::mouseClick(viewport, Qt::MiddleButton, Qt::NoModifier, center);
+        else
+            QTest::mouseDClick(viewport, Qt::LeftButton, Qt::NoModifier, center);
+        QVERIFY(!window.isVisible());
+        window.show();
+        QVERIFY(!window.canvas()->hasImage());
+        auto *stack = qobject_cast<QStackedWidget *>(window.centralWidget());
+        QVERIFY(stack);
+        QCOMPARE(stack->currentWidget(), window.canvas());
+        QCOMPARE(window.windowTitle(), emptyTitle);
+    }
+    void reopenOffersFileWithoutShowingOldWindow() {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const QString path = fixture.filePath("next.png");
+        QImage image(120, 80, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        QVERIFY(image.save(path));
+
+        MainWindow window;
+        const auto visibleChooser = [&window]() -> QFileDialog * {
+            for (auto *dialog : window.findChildren<QFileDialog *>()) {
+                if (dialog->isVisible())
+                    return dialog;
+            }
+            return nullptr;
+        };
+        window.show();
+        window.close();
+        window.chooseImage();
+        auto *chooser = visibleChooser();
+        QVERIFY(chooser);
+        QVERIFY(!window.isVisible());
+        window.chooseImage();
+        QCOMPARE(visibleChooser(), chooser);
+        chooser->reject();
+        QVERIFY(!window.isVisible());
+        QVERIFY(!visibleChooser());
+
+        window.chooseImage();
+        chooser = visibleChooser();
+        QVERIFY(chooser);
+        chooser->selectFile(path);
+        static_cast<QDialog *>(chooser)->accept();
+        QTRY_VERIFY(window.isVisible() && window.canvas()->hasImage());
+
+        window.close();
+        window.chooseImage();
+        QVERIFY(visibleChooser());
+        QVERIFY(window.openPath(path));
+        QVERIFY(!visibleChooser());
+        QTRY_VERIFY(window.canvas()->hasImage());
+    }
+#endif
     void thumbnailReadAndReset() {
         QTemporaryDir temp; QImage image(100, 200, QImage::Format_RGB32); image.fill(Qt::yellow);
         QVERIFY(image.save(temp.filePath("portrait.png")));

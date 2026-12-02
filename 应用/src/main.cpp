@@ -18,8 +18,13 @@ public:
 #ifdef Q_OS_MACOS
         // Qt Cocoa emits ApplicationActive on a Dock reopen, even when already active.
         connect(this, &QGuiApplication::applicationStateChanged, &mainWindow, [this](Qt::ApplicationState state) {
-            if (state == Qt::ApplicationActive && !window->isVisible() && !quitOnLastWindowClosed())
-                showMainWindow();
+            if (state != Qt::ApplicationActive || window->isVisible() || quitOnLastWindowClosed())
+                return;
+            // Let a system file-open event show its image before offering the chooser.
+            QTimer::singleShot(0, window, [this] {
+                if (!window->isVisible() && !quitOnLastWindowClosed())
+                    window->chooseImage();
+            });
         });
 #endif
         if (!pendingOpen.isEmpty()) {

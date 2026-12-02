@@ -13,6 +13,7 @@ class QLabel;
 class QComboBox;
 class QAction;
 class QDialog;
+class QFileDialog;
 class QMenu;
 class QDropEvent;
 #ifdef Q_OS_MACOS
@@ -23,6 +24,7 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     bool openPath(const QString &path);
+    void chooseImage();
     QMenu *addSettingsMenus(std::function<QDialog *()> makeDialog);
     QDialog *createSettingsDialog(QWidget *associations = nullptr, QWidget *updates = nullptr);
     void setMode(int mode);
@@ -37,6 +39,7 @@ protected:
 private:
     bool handleFileDrag(QDropEvent *);
     void choose(bool folder);
+    void clearImage();
     void showCurrent();
     void step(int delta);
     void updateStatus();
@@ -49,6 +52,7 @@ private:
     QComboBox *modes_;
     QLabel *status_;
     QPointer<QDialog> settingsDialog_;
+    QPointer<QFileDialog> fileDialog_;
     QAction *previous_, *next_, *zoomIn_, *zoomOut_, *fit_, *actual_, *rotate_;
     QThreadPool decodePool_;
     int mode_=0, loadGeneration_=0;
