@@ -19,7 +19,7 @@ set_target_properties(PicSkim PROPERTIES
   MACOSX_BUNDLE_GUI_IDENTIFIER "local.lightview.viewer"
   MACOSX_BUNDLE_BUNDLE_NAME "影见 PicSkim"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
-  MACOSX_BUNDLE_BUNDLE_VERSION "6"
+  MACOSX_BUNDLE_BUNDLE_VERSION "7"
 )
 if(APPLE)
   enable_language(OBJCXX)
@@ -27,8 +27,10 @@ if(APPLE)
   find_library(SPARKLE_FRAMEWORK Sparkle PATHS "${SPARKLE_ROOT}" NO_DEFAULT_PATH REQUIRED)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS macos/update-public-key.txt)
   file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/macos/update-public-key.txt" PICSKIM_UPDATE_PUBLIC_KEY LIMIT_COUNT 1)
-  target_sources(viewer PRIVATE src/macimageio.cpp)
-  target_link_libraries(viewer PRIVATE "-framework ImageIO" "-framework CoreFoundation" "-framework CoreGraphics")
+  target_sources(viewer PRIVATE src/macimageio.cpp src/macwindowchrome.mm)
+  set_source_files_properties(src/macwindowchrome.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(viewer PRIVATE "-framework ImageIO" "-framework CoreFoundation" "-framework CoreGraphics" "-framework AppKit")
+  set_target_properties(viewer PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED TRUE)
   target_sources(PicSkim PRIVATE src/macupdater.mm src/macassociations.mm)
   set_source_files_properties(src/macupdater.mm src/macassociations.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   target_link_libraries(PicSkim PRIVATE "${SPARKLE_FRAMEWORK}" "-framework AppKit"

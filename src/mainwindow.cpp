@@ -4,27 +4,62 @@
 #include <QLoggingCategory>
 #include <QtWidgets>
 #include <QtConcurrent>
+#ifdef Q_OS_MACOS
+#include "macwindowchrome.h"
+#endif
 Q_LOGGING_CATEGORY(imageOpenLog, "picskim.imageopen", QtWarningMsg)
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setWindowTitle("影见 PicSkim · 开发版"); resize(1100,760); setAcceptDrops(true); decodePool_.setMaxThreadCount(1);
+#ifdef Q_OS_MACOS
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    setWindowFlag(Qt::ExpandedClientAreaHint);
+    setWindowFlag(Qt::NoTitleBarBackgroundHint);
+#endif
+    setAttribute(Qt::WA_ContentsMarginsRespectsSafeArea, false);
+    QToolBar *bar = nullptr;
+#else
     auto *bar=addToolBar("浏览"); bar->setMovable(false); bar->setIconSize({20,20});
+#endif
     auto add=[this,bar](const QString &name, const QKeySequence &key, auto fn) {
-        auto *action=bar->addAction(name); action->setShortcut(key); connect(action,&QAction::triggered,this,fn); return action;
+        auto *action = new QAction(name, this);
+        action->setShortcut(key);
+        if (bar)
+            bar->addAction(action);
+        connect(action, &QAction::triggered, this, fn);
+        return action;
     };
     auto *file=menuBar()->addMenu("文件");
     file->addAction(add("打开图片",QKeySequence::Open,[this]{chooseImage();}));
     file->addAction(add("打开文件夹",QKeySequence("Ctrl+Shift+O"),[this]{choose(true);}));
-    bar->addSeparator();
+    if (bar)
+        bar->addSeparator();
     previous_=add("上一张",QKeySequence(Qt::Key_Left),[this]{step(-1);});
     next_=add("下一张",QKeySequence(Qt::Key_Right),[this]{step(1);});
-    modes_=new QComboBox; modes_->addItems({"缩略图","单张","连续浏览"}); bar->addWidget(modes_);
-    bar->addSeparator();
+    const QStringList modeLabels{"缩略图", "单张", "连续浏览"};
+    if (bar) {
+        modes_ = new QComboBox;
+        modes_->addItems(modeLabels);
+        bar->addWidget(modes_);
+        bar->addSeparator();
+    }
     zoomOut_=add("−",QKeySequence("Ctrl+-"),[this]{canvas_->zoomBy(1/1.25);});
     zoomIn_=add("＋",QKeySequence("Ctrl+="),[this]{canvas_->zoomBy(1.25);});
     fit_=add("适配",QKeySequence("Ctrl+0"),[this]{canvas_->fit();});
     actual_=add("原始大小",QKeySequence("Ctrl+1"),[this]{canvas_->actualSize();});
     rotate_=add("旋转",QKeySequence("Ctrl+R"),[this]{canvas_->rotate();});
     auto *view=menuBar()->addMenu("查看");
+#ifdef Q_OS_MACOS
+    auto *modeMenu = view->addMenu("浏览模式");
+    auto *modeGroup = new QActionGroup(this);
+    for (int mode = 0; mode < int(modeActions_.size()); ++mode) {
+        auto *action = add(modeLabels.at(mode), {}, [this, mode] { setMode(mode); });
+        action->setCheckable(true);
+        modeGroup->addAction(action);
+        modeMenu->addAction(action);
+        modeActions_[mode] = action;
+    }
+    view->addSeparator();
+#endif
     for(auto *action:{previous_,next_,zoomIn_,zoomOut_,fit_,actual_,rotate_}) view->addAction(action);
     view->addAction(add("全屏",QKeySequence("Ctrl+Shift+F"),[this]{isFullScreen()?showNormal():showFullScreen();}));
     auto *locate=new QAction("在文件夹中显示",this); connect(locate,&QAction::triggered,this,[this] {
@@ -48,8 +83,37 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     list_->viewport()->installEventFilter(this);
     canvas_->viewport()->setAcceptDrops(true);
     canvas_->viewport()->installEventFilter(this);
-    status_=new QLabel; statusBar()->addWidget(status_,1);
-    connect(modes_,&QComboBox::currentIndexChanged,this,&MainWindow::setMode);
+#ifdef Q_OS_MACOS
+    statusStrip_ = new QStatusBar(stack_);
+    statusStrip_->setSizeGripEnabled(false);
+    statusStrip_->setStyleSheet("QStatusBar { background: #25282d; color: #f2f2f2; }"
+                                "QStatusBar QLabel { color: #f2f2f2; padding-left: 8px; }");
+    statusStrip_->hide();
+    pinButton_ = new QToolButton(stack_);
+    pinButton_->setFocusPolicy(Qt::NoFocus);
+    auto *pin = view->addAction("置顶");
+    pin->setCheckable(true);
+    pin->setToolTip("切换窗口置顶");
+    pinButton_->setDefaultAction(pin);
+    pinButton_->setStyleSheet("QToolButton { background: #292c31; color: white; border: 1px solid #585c64;"
+                              " border-radius: 6px; padding: 3px 9px; }"
+                              "QToolButton:checked { background: #285a9e; border-color: #82b0f1; }");
+    pinButton_->hide();
+    connect(pin, &QAction::toggled, this, [this] { updateWindowChrome(); });
+    chromeTimer_ = new QTimer(this);
+    chromeTimer_->setInterval(40);
+    connect(chromeTimer_, &QTimer::timeout, this, &MainWindow::updateWindowChrome);
+    connect(stack_, &QStackedWidget::currentChanged, this, [this] {
+        statusStrip_->raise();
+        pinButton_->raise();
+    });
+#else
+    statusStrip_ = statusBar();
+#endif
+    status_ = new QLabel;
+    statusStrip_->addWidget(status_, 1);
+    if (modes_)
+        connect(modes_, &QComboBox::currentIndexChanged, this, &MainWindow::setMode);
     connect(list_,&QListView::doubleClicked,this,[this](const QModelIndex &index){catalog_.select(index.row());setMode(1);});
     connect(list_->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex &index){if(index.isValid()){catalog_.select(index.row());updateStatus();}});
     connect(model_,&QAbstractItemModel::dataChanged,list_,[this]{if(mode_==2)list_->doItemsLayout();list_->viewport()->update();});
@@ -188,12 +252,14 @@ bool MainWindow::openPath(const QString &path) {
 }
 void MainWindow::setMode(int mode) {
     if(mode<0 || mode>2) return;
-    mode_=mode; const QSignalBlocker blocker(modes_); modes_->setCurrentIndex(mode);
-    if (catalog_.files().isEmpty()) {
-        stack_->setCurrentWidget(canvas_);
-        updateStatus();
-        return;
+    mode_ = mode;
+    if (modes_) {
+        const QSignalBlocker blocker(modes_);
+        modes_->setCurrentIndex(mode);
     }
+#ifdef Q_OS_MACOS
+    modeActions_[mode]->setChecked(true);
+#endif
     if (catalog_.files().isEmpty()) {
         stack_->setCurrentWidget(canvas_);
     } else if(mode==1) {stack_->setCurrentWidget(canvas_); showCurrent();}
@@ -242,6 +308,49 @@ void MainWindow::updateStatus() {
     if(mode_==1 && currentSize_.isValid())text+=QString("    %1 × %2    %3%").arg(currentSize_.width()).arg(currentSize_.height()).arg(qRound(canvas_->zoom()*100));
     status_->setText(text);
 }
+void MainWindow::showStatusMessage(const QString &message, int timeout) {
+    statusStrip_->showMessage(message, timeout);
+}
+
+#ifdef Q_OS_MACOS
+void MainWindow::showEvent(QShowEvent *event) {
+    QMainWindow::showEvent(event);
+    updateWindowChrome();
+    chromeTimer_->start();
+}
+
+void MainWindow::hideEvent(QHideEvent *event) {
+    chromeTimer_->stop();
+    QMainWindow::hideEvent(event);
+}
+
+void MainWindow::updateWindowChrome() {
+    if (!isVisible() || isMinimized())
+        return;
+    const QRect area = stack_->rect();
+    const QPoint cursor = stack_->mapFromGlobal(QCursor::pos());
+    const bool hovering = area.contains(cursor);
+    const int titleHeight = MacWindowChrome::titleBarHeight(*this);
+    const int statusHeight = statusStrip_->sizeHint().height();
+    const QSize pinSize = pinButton_->sizeHint();
+    const int pinY = isFullScreen() ? 6 : titleHeight + 4;
+    const QRect pinRect(area.width() - pinSize.width() - 8, pinY, pinSize.width(), pinSize.height());
+    const QRect pinHover(pinRect.left() - 8, 0, pinSize.width() + 16, pinRect.bottom() + 8);
+    const bool pinVisible = pinButton_->isChecked() || (hovering && pinHover.contains(cursor));
+    const bool statusVisible = hovering && cursor.y() >= area.height() - statusHeight;
+    const bool titleVisible = hovering && cursor.y() < titleHeight;
+
+    MacWindowChrome::update(*this, titleVisible, pinButton_->isChecked());
+    statusStrip_->setGeometry(0, area.height() - statusHeight, area.width(), statusHeight);
+    if (statusVisible && statusStrip_->isHidden())
+        statusStrip_->raise();
+    statusStrip_->setVisible(statusVisible);
+    pinButton_->setGeometry(pinRect);
+    if (pinVisible && pinButton_->isHidden())
+        pinButton_->raise();
+    pinButton_->setVisible(pinVisible);
+}
+#endif
 bool MainWindow::handleFileDrag(QDropEvent *event) {
     if (event->possibleActions().testFlag(Qt::CopyAction)) {
         for (const auto &url : event->mimeData()->urls()) {

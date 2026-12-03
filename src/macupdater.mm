@@ -14,7 +14,6 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
-#include <QStatusBar>
 #include <QVBoxLayout>
 #include <sys/mount.h>
 
@@ -66,7 +65,7 @@ void checkForUpdates(MainWindow &window) {
     pendingVersion = QString::fromNSString(item.displayVersionString);
     qInfo() << "PicSkim update ready to install on quit:" << pendingVersion;
     if (mainWindow)
-        mainWindow->statusBar()->showMessage(QString("新版 %1 已就绪，将在退出影见时安装。").arg(pendingVersion), 20000);
+        mainWindow->showStatusMessage(QString("新版 %1 已就绪，将在退出影见时安装。").arg(pendingVersion), 20000);
     return NO;
 }
 @end

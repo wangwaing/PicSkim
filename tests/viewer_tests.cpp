@@ -14,6 +14,11 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QScrollBar>
+#include <QToolBar>
+#include <QMenuBar>
+#include <QMenu>
+#include <QToolButton>
+#include <algorithm>
 #include "imagelistmodel.h"
 #include "catalog.h"
 #include "imagecanvas.h"
@@ -21,6 +26,28 @@
 class ViewerTests : public QObject {
     Q_OBJECT
 private slots:
+#ifdef Q_OS_MACOS
+    void macBrowsingModesRemainAvailableWithoutToolbar() {
+        MainWindow window;
+        QVERIFY(window.findChildren<QToolBar *>().isEmpty());
+        const auto menus = window.menuBar()->findChildren<QMenu *>();
+        const auto modeMenu = std::find_if(menus.begin(), menus.end(), [](QMenu *menu) {
+            return menu->title() == "浏览模式";
+        });
+        QVERIFY(modeMenu != menus.end());
+        const auto actions = (*modeMenu)->actions();
+        QCOMPARE(actions.size(), 3);
+        for (int mode : {1, 2, 0}) {
+            actions.at(mode)->trigger();
+            QCOMPARE(window.mode(), mode);
+            QVERIFY(actions.at(mode)->isChecked());
+        }
+        const auto *pin = window.centralWidget()->findChild<QToolButton *>();
+        QVERIFY(pin);
+        QVERIFY(pin->isCheckable());
+        QVERIFY(!pin->isChecked());
+    }
+#endif
     void settingsKeepsAboutLastAndShowsRunningVersion() {
         const auto originalVersion = QCoreApplication::applicationVersion();
         QCoreApplication::setApplicationVersion("0.4.0");

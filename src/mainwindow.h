@@ -3,6 +3,7 @@
 #include <QPointer>
 #include <QThreadPool>
 #include <functional>
+#include <array>
 #include "catalog.h"
 class ImageCanvas;
 class ImageListModel;
@@ -16,6 +17,9 @@ class QDialog;
 class QFileDialog;
 class QMenu;
 class QDropEvent;
+class QStatusBar;
+class QTimer;
+class QToolButton;
 #ifdef Q_OS_MACOS
 inline constexpr auto keepRunningInDockSetting = "mac/keepRunningInDock";
 #endif
@@ -28,6 +32,7 @@ public:
     QMenu *addSettingsMenus(std::function<QDialog *()> makeDialog);
     QDialog *createSettingsDialog(QWidget *associations = nullptr, QWidget *updates = nullptr);
     void setMode(int mode);
+    void showStatusMessage(const QString &message, int timeout);
     int mode() const { return mode_; }
     ImageCanvas *canvas() const { return canvas_; }
 protected:
@@ -36,6 +41,10 @@ protected:
     void dragMoveEvent(QDragMoveEvent *) override;
     void dropEvent(QDropEvent *) override;
     void closeEvent(QCloseEvent *) override;
+#ifdef Q_OS_MACOS
+    void showEvent(QShowEvent *) override;
+    void hideEvent(QHideEvent *) override;
+#endif
 private:
     bool handleFileDrag(QDropEvent *);
     void choose(bool folder);
@@ -43,13 +52,20 @@ private:
     void showCurrent();
     void step(int delta);
     void updateStatus();
+#ifdef Q_OS_MACOS
+    void updateWindowChrome();
+    std::array<QAction *, 3> modeActions_{};
+    QTimer *chromeTimer_;
+    QToolButton *pinButton_;
+#endif
     Catalog catalog_;
     ImageCanvas *canvas_;
     ImageListModel *model_;
     ImageDelegate *delegate_;
     QListView *list_;
     QStackedWidget *stack_;
-    QComboBox *modes_;
+    QComboBox *modes_ = nullptr;
+    QStatusBar *statusStrip_;
     QLabel *status_;
     QPointer<QDialog> settingsDialog_;
     QPointer<QFileDialog> fileDialog_;
