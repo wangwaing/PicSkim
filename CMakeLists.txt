@@ -23,7 +23,7 @@ set_target_properties(PicSkim PROPERTIES
   MACOSX_BUNDLE_GUI_IDENTIFIER "local.lightview.viewer"
   MACOSX_BUNDLE_BUNDLE_NAME "影见 PicSkim"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
-  MACOSX_BUNDLE_BUNDLE_VERSION "11"
+  MACOSX_BUNDLE_BUNDLE_VERSION "12"
 )
 if(APPLE)
   enable_language(OBJCXX)
@@ -50,10 +50,11 @@ if(APPLE)
     COMMAND /usr/bin/ditto "${SPARKLE_FRAMEWORK}" "$<TARGET_BUNDLE_DIR:PicSkim>/Contents/Frameworks/Sparkle.framework"
     VERBATIM
   )
-  set(picskim_icon "${CMAKE_CURRENT_SOURCE_DIR}/素材/PicSkim.icns")
-  set_source_files_properties("${picskim_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
-  target_sources(PicSkim PRIVATE "${picskim_icon}")
-  set_target_properties(PicSkim PROPERTIES MACOSX_BUNDLE_ICON_FILE "PicSkim.icns")
+  set(picskim_icon_dir "${CMAKE_CURRENT_SOURCE_DIR}/macos/icon-resources")
+  set(picskim_icon_resources "${picskim_icon_dir}/Assets.car" "${picskim_icon_dir}/PicSkim.icns")
+  set_source_files_properties(${picskim_icon_resources} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+  target_sources(PicSkim PRIVATE ${picskim_icon_resources})
+  set_target_properties(PicSkim PROPERTIES MACOSX_BUNDLE_ICON_FILE "PicSkim")
 endif()
 include(CTest)
 if(BUILD_TESTING)

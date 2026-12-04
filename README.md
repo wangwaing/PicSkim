@@ -9,6 +9,7 @@
 下载 Mac 精简安装镜像后，双击镜像，把 PicSkim 拖到「应用程序」或直接打开。系统要求以发行说明为准。启动后点「打开图片」或「打开文件夹」，也可拖入一个文件或文件夹。
 
 - Mac 看图窗口、图片信息卡片和设置采用系统 Liquid Glass，随 macOS 自动切换浅色和深色外观。
+- Mac 应用图标的浅色版是橙色太阳，深色版是香槟金月牙。在 macOS「系统设置 → 外观 → 图标与小组件样式」中选择「深色」，再选「自动」，Finder 和 Dock 会随系统切换。
 - 打开文件夹先进入缩略图，双击图片进入单张。
 - Mac 版在「查看 → 浏览模式」切换缩略图、单张和连续浏览。缩放、旋转和全屏也在「查看」菜单。Windows 工程仍使用工具栏。
 - 左／右方向键切图；Command 加减缩放（Windows 为 Ctrl），Command-0 适配，Command-1 原始尺寸。
@@ -53,3 +54,5 @@ Windows：安装含相应编译器套件的 Qt，CMake 指定其路径后构建 
 Mac 构建还需要 [Sparkle 2.10.1 官方 SDK](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1)。将 `SPARKLE_ROOT` 指向解压后包含 `Sparkle.framework` 的目录。更新签名和发布流程见 [Mac 更新发行流程](macos/UPDATES.md)。
 
 使用动态链接 Qt，未复制 qView、nomacs 或原版应用源码和图标。Qt 与随附组件的许可证随开发包保留，正式分发前仍需完成相应许可资料、签名和发布准备。
+
+Mac 图标源文件为 `macos/PicSkim.icon`。只改程序时，CMake 使用 `macos/icon-resources/` 下已有的图标资源。编辑图标后，用完整 Xcode 27.2 的工具链运行 `scripts/compile-mac-icon.sh <输出目录>`，将生成的 `Assets.car` 与 `PicSkim.icns` 更新到该目录。
