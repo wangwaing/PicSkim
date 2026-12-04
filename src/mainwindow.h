@@ -19,7 +19,6 @@ class QMenu;
 class QDropEvent;
 class QStatusBar;
 class QTimer;
-class QToolButton;
 #ifdef Q_OS_MACOS
 inline constexpr auto keepRunningInDockSetting = "mac/keepRunningInDock";
 #endif
@@ -54,9 +53,14 @@ private:
     void updateStatus();
 #ifdef Q_OS_MACOS
     void updateWindowChrome();
+    void placeImageWindow(const QSize &imageSize);
     std::array<QAction *, 3> modeActions_{};
     QTimer *chromeTimer_;
-    QToolButton *pinButton_;
+    QTimer *statusTimer_;
+    QAction *pinAction_;
+    QAction *folderAction_;
+    QString statusText_, transientStatus_, metadata_;
+    bool infoHeld_ = false;
 #endif
     Catalog catalog_;
     ImageCanvas *canvas_;
@@ -65,8 +69,10 @@ private:
     QListView *list_;
     QStackedWidget *stack_;
     QComboBox *modes_ = nullptr;
+#ifndef Q_OS_MACOS
     QStatusBar *statusStrip_;
     QLabel *status_;
+#endif
     QPointer<QDialog> settingsDialog_;
     QPointer<QFileDialog> fileDialog_;
     QAction *previous_, *next_, *zoomIn_, *zoomOut_, *fit_, *actual_, *rotate_;

@@ -6,6 +6,7 @@
 #include <QtConcurrent>
 #ifdef Q_OS_MACOS
 #include "macwindowchrome.h"
+#include "macimageio.h"
 #endif
 Q_LOGGING_CATEGORY(imageOpenLog, "picskim.imageopen", QtWarningMsg)
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
@@ -84,34 +85,34 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     canvas_->viewport()->setAcceptDrops(true);
     canvas_->viewport()->installEventFilter(this);
 #ifdef Q_OS_MACOS
-    statusStrip_ = new QStatusBar(stack_);
-    statusStrip_->setSizeGripEnabled(false);
-    statusStrip_->setStyleSheet("QStatusBar { background: #25282d; color: #f2f2f2; }"
-                                "QStatusBar QLabel { color: #f2f2f2; padding-left: 8px; }");
-    statusStrip_->hide();
-    pinButton_ = new QToolButton(stack_);
-    pinButton_->setFocusPolicy(Qt::NoFocus);
-    auto *pin = view->addAction("置顶");
-    pin->setCheckable(true);
-    pin->setToolTip("切换窗口置顶");
-    pinButton_->setDefaultAction(pin);
-    pinButton_->setStyleSheet("QToolButton { background: #292c31; color: white; border: 1px solid #585c64;"
-                              " border-radius: 6px; padding: 3px 9px; }"
-                              "QToolButton:checked { background: #285a9e; border-color: #82b0f1; }");
-    pinButton_->hide();
-    connect(pin, &QAction::toggled, this, [this] { updateWindowChrome(); });
+    pinAction_ = view->addAction("置顶");
+    pinAction_->setCheckable(true);
+    connect(pinAction_, &QAction::toggled, this, [this] { updateWindowChrome(); });
+    folderAction_ = file->addAction("打开所在文件夹", this, [this] {
+        if (!catalog_.currentPath().isEmpty())
+            QDesktopServices::openUrl(QUrl::fromLocalFile(catalog_.directory()));
+    });
+    statusTimer_ = new QTimer(this);
+    statusTimer_->setSingleShot(true);
+    connect(statusTimer_, &QTimer::timeout, this, [this] {
+        transientStatus_.clear();
+        updateWindowChrome();
+    });
     chromeTimer_ = new QTimer(this);
     chromeTimer_->setInterval(40);
     connect(chromeTimer_, &QTimer::timeout, this, &MainWindow::updateWindowChrome);
-    connect(stack_, &QStackedWidget::currentChanged, this, [this] {
-        statusStrip_->raise();
-        pinButton_->raise();
+    connect(canvas_, &ImageCanvas::infoRequested, this, [this](bool visible) {
+        infoHeld_ = visible;
+        updateWindowChrome();
+    });
+    connect(canvas_, &ImageCanvas::infoScrolled, this, [this](int distance) {
+        MacWindowChrome::scrollInfo(*this, distance);
     });
 #else
     statusStrip_ = statusBar();
-#endif
     status_ = new QLabel;
     statusStrip_->addWidget(status_, 1);
+#endif
     if (modes_)
         connect(modes_, &QComboBox::currentIndexChanged, this, &MainWindow::setMode);
     connect(list_,&QListView::doubleClicked,this,[this](const QModelIndex &index){catalog_.select(index.row());setMode(1);});
@@ -126,6 +127,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     connect(canvas_, &ImageCanvas::closeImageRequested, this, &MainWindow::close);
 #endif
     QSettings settings; restoreGeometry(settings.value("windowGeometry").toByteArray());
+#ifdef Q_OS_MACOS
+    setWindowState(Qt::WindowNoState);
+#endif
     setMode(0);
 }
 void MainWindow::chooseImage() { choose(false); }
@@ -161,6 +165,9 @@ void MainWindow::clearImage() {
     model_->setFiles({});
     loadedPath_.clear();
     currentSize_ = {};
+#ifdef Q_OS_MACOS
+    metadata_.clear();
+#endif
     setWindowTitle("影见 PicSkim · 开发版");
     canvas_->showPlaceholder();
     setMode(0);
@@ -282,39 +289,75 @@ void MainWindow::showCurrent() {
     if(path==loadedPath_ && canvas_->hasImage())return;
     ++loadGeneration_; const int generation=loadGeneration_; decodePool_.clear(); currentSize_={};
     canvas_->setMessage("正在读取图片…");
-    using Result=QPair<QImage,QString>;
+    struct Result {
+        QImage image;
+        QString error;
+        QString metadata;
+    };
     auto *watcher=new QFutureWatcher<Result>(this);
     connect(watcher,&QFutureWatcher<Result>::finished,this,[this,watcher,generation,path]{
         if(watcher->isCanceled()) { watcher->deleteLater(); return; }
         const auto result=watcher->result(); watcher->deleteLater(); if(generation!=loadGeneration_)return;
-        if(result.first.isNull())canvas_->setMessage(result.second,true);
+        if(result.image.isNull())canvas_->setMessage(result.error,true);
         else {
-            currentSize_ = result.first.size();
+            currentSize_ = result.image.size();
             loadedPath_ = path;
-            canvas_->setImage(result.first);
+            canvas_->setImage(result.image);
+#ifdef Q_OS_MACOS
+            metadata_ = result.metadata;
+            placeImageWindow(currentSize_);
+            if (QFileInfo(path).suffix().compare("gif", Qt::CaseInsensitive) == 0)
+                canvas_->playGif(path);
+#endif
             qCDebug(imageOpenLog) << "Displayed" << QFileInfo(path).suffix() << currentSize_;
         }
         updateStatus();
     });
-    watcher->setFuture(QtConcurrent::run(&decodePool_,[path]{QString error;QImage image=readImage(path,&error);return Result(image,error);}));
+    watcher->setFuture(QtConcurrent::run(&decodePool_, [path] {
+        Result result;
+        result.image = readImage(path, &result.error);
+#ifdef Q_OS_MACOS
+        if (!result.image.isNull())
+            result.metadata = readMacImageMetadata(path);
+#endif
+        return result;
+    }));
 }
 void MainWindow::step(int delta) {catalog_.step(delta);if(catalog_.current()<0)return;list_->setCurrentIndex(model_->index(catalog_.current()));if(mode_==1)showCurrent();else list_->scrollTo(model_->index(catalog_.current()));updateStatus();}
 void MainWindow::updateStatus() {
     const bool has=catalog_.current()>=0;
     previous_->setEnabled(has && catalog_.current()>0);next_->setEnabled(has && catalog_.current()<catalog_.files().size()-1);
     for(auto *action:{zoomIn_,zoomOut_,fit_,actual_,rotate_})action->setEnabled(mode_==1 && canvas_->hasImage());
-    if(!has) {status_->setText(QString("影见 PicSkim %1 · 打开图片或文件夹开始浏览").arg(QCoreApplication::applicationVersion()));return;}
-    QString text=QString("%1 / %2    %3").arg(catalog_.current()+1).arg(catalog_.files().size()).arg(QFileInfo(catalog_.currentPath()).fileName());
-    if(mode_==1 && currentSize_.isValid())text+=QString("    %1 × %2    %3%").arg(currentSize_.width()).arg(currentSize_.height()).arg(qRound(canvas_->zoom()*100));
+    QString text;
+    if (has) {
+        text = QString("%1 / %2    %3").arg(catalog_.current()+1).arg(catalog_.files().size()).arg(QFileInfo(catalog_.currentPath()).fileName());
+        if (mode_ == 1 && currentSize_.isValid())
+            text += QString("    %1 × %2    %3%").arg(currentSize_.width()).arg(currentSize_.height()).arg(qRound(canvas_->zoom()*100));
+    } else {
+        text = QString("影见 PicSkim %1 · 打开图片或文件夹开始浏览").arg(QCoreApplication::applicationVersion());
+    }
+#ifdef Q_OS_MACOS
+    statusText_ = text;
+    folderAction_->setEnabled(has);
+#else
     status_->setText(text);
+#endif
 }
 void MainWindow::showStatusMessage(const QString &message, int timeout) {
+#ifdef Q_OS_MACOS
+    transientStatus_ = message;
+    statusTimer_->start(timeout);
+    updateWindowChrome();
+#else
     statusStrip_->showMessage(message, timeout);
+#endif
 }
 
 #ifdef Q_OS_MACOS
 void MainWindow::showEvent(QShowEvent *event) {
     QMainWindow::showEvent(event);
+    if (!isMaximized() && !isFullScreen() && screen())
+        move(screen()->availableGeometry().center() - QPoint(frameGeometry().width() / 2, frameGeometry().height() / 2));
     updateWindowChrome();
     chromeTimer_->start();
 }
@@ -331,24 +374,62 @@ void MainWindow::updateWindowChrome() {
     const QPoint cursor = stack_->mapFromGlobal(QCursor::pos());
     const bool hovering = area.contains(cursor);
     const int titleHeight = MacWindowChrome::titleBarHeight(*this);
-    const int statusHeight = statusStrip_->sizeHint().height();
-    const QSize pinSize = pinButton_->sizeHint();
-    const int pinY = isFullScreen() ? 6 : titleHeight + 4;
-    const QRect pinRect(area.width() - pinSize.width() - 8, pinY, pinSize.width(), pinSize.height());
-    const QRect pinHover(pinRect.left() - 8, 0, pinSize.width() + 16, pinRect.bottom() + 8);
-    const bool pinVisible = pinButton_->isChecked() || (hovering && pinHover.contains(cursor));
-    const bool statusVisible = hovering && cursor.y() >= area.height() - statusHeight;
-    const bool titleVisible = hovering && cursor.y() < titleHeight;
+    const QPoint origin = stack_->mapTo(this, QPoint());
+    MacWindowChrome::Overlays overlays;
+    constexpr int statusHeight = 34;
+    constexpr int arrowSize = 36;
+    constexpr int pinSize = 34;
+    const int pinY = isFullScreen() ? 6 : titleHeight + 5;
+    const QRect pinRect(area.width() - pinSize - 8, pinY, pinSize, pinSize);
+    const QRect pinHover(pinRect.left() - 8, 0, pinSize + 16, pinRect.bottom() + 9);
+    if (!isFullScreen() && hovering && cursor.y() < titleHeight)
+        overlays.title = QRect(0, 0, area.width(), titleHeight).translated(origin);
+    if (hovering && cursor.y() >= area.height() - statusHeight - 8) {
+        overlays.status = QRect(5, area.height() - statusHeight - 4, area.width() - 10, statusHeight).translated(origin);
+        overlays.statusText = transientStatus_.isEmpty() ? statusText_ : transientStatus_;
+        if (!catalog_.currentPath().isEmpty()) {
+            overlays.folderPath = catalog_.directory();
+            overlays.folderName = QFileInfo(overlays.folderPath).fileName();
+            if (overlays.folderName.isEmpty())
+                overlays.folderName = overlays.folderPath;
+        }
+    }
+    if (pinAction_->isChecked() || (hovering && pinHover.contains(cursor)))
+        overlays.pin = pinRect.translated(origin);
+    if (hovering && mode_ == 1 && canvas_->hasImage() && !infoHeld_) {
+        if (cursor.x() < arrowSize + 14)
+            overlays.previous = QRect(7, (area.height() - arrowSize) / 2, arrowSize, arrowSize).translated(origin);
+        if (cursor.x() >= area.width() - arrowSize - 14)
+            overlays.next = QRect(area.width() - arrowSize - 7, (area.height() - arrowSize) / 2, arrowSize, arrowSize).translated(origin);
+    }
+    if (infoHeld_ && mode_ == 1 && canvas_->hasImage()) {
+        const QSize size(qMin(area.width() - 18, 550), qMin(area.height() - 18, 430));
+        QRect panel(QPoint(), size);
+        panel.moveCenter(area.center());
+        overlays.info = panel.translated(origin);
+        overlays.infoText = QFileInfo(loadedPath_).fileName() + "\n\n" +
+            (metadata_.isEmpty() ? QString("这张图片没有可读取的 EXIF 或 GPS 信息。") : metadata_);
+    }
+    MacWindowChrome::update(*this, overlays, {pinAction_, previous_, next_, folderAction_});
+}
 
-    MacWindowChrome::update(*this, titleVisible, pinButton_->isChecked());
-    statusStrip_->setGeometry(0, area.height() - statusHeight, area.width(), statusHeight);
-    if (statusVisible && statusStrip_->isHidden())
-        statusStrip_->raise();
-    statusStrip_->setVisible(statusVisible);
-    pinButton_->setGeometry(pinRect);
-    if (pinVisible && pinButton_->isHidden())
-        pinButton_->raise();
-    pinButton_->setVisible(pinVisible);
+void MainWindow::placeImageWindow(const QSize &imageSize) {
+    if (!screen() || isFullScreen())
+        return;
+    const QRect available = screen()->availableGeometry();
+    const QSize frameExtra = frameGeometry().size() - size();
+    const QSize target = imageSize.expandedTo(QSize(215, 150));
+    const QSize outer = target + frameExtra;
+    if (outer.width() > available.width() || outer.height() > available.height()) {
+        showMaximized();
+        canvas_->fit();
+        return;
+    }
+    if (isMaximized())
+        showNormal();
+    resize(target);
+    move(available.center() - QPoint(frameGeometry().width() / 2, frameGeometry().height() / 2));
+    canvas_->actualSize();
 }
 #endif
 bool MainWindow::handleFileDrag(QDropEvent *event) {

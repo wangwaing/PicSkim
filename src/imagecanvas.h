@@ -1,13 +1,16 @@
 #pragma once
 #include <QGraphicsView>
 #include <QImage>
+#include <QTimer>
 class QGraphicsPixmapItem;
 class QLabel;
+class QMovie;
 class ImageCanvas : public QGraphicsView {
     Q_OBJECT
 public:
     explicit ImageCanvas(QWidget *parent = nullptr);
     void setImage(const QImage &image);
+    void playGif(const QString &path);
     void setMessage(const QString &text, bool isError = false);
     void showPlaceholder();
     void fit(); void actualSize(); void zoomBy(double factor); void rotate();
@@ -20,9 +23,13 @@ signals:
     void zoomChanged();
     void openImageRequested();
     void closeImageRequested();
+    void infoRequested(bool visible);
+    void infoScrolled(int distance);
 protected:
     void resizeEvent(QResizeEvent *) override;
     void wheelEvent(QWheelEvent *) override;
+    void showEvent(QShowEvent *) override;
+    void hideEvent(QHideEvent *) override;
 #ifdef Q_OS_MACOS
     void mousePressEvent(QMouseEvent *) override;
     void mouseMoveEvent(QMouseEvent *) override;
@@ -30,8 +37,11 @@ protected:
 #endif
     void mouseDoubleClickEvent(QMouseEvent *) override;
 private:
+    bool imageContains(const QPoint &point) const;
+    void stopMovie();
     QGraphicsPixmapItem *item_;
     QLabel *message_;
+    QMovie *movie_;
     QImage image_;
     QString error_;
     bool fitting_ = true;
@@ -42,5 +52,7 @@ private:
     QPoint dragOrigin_;
     QPoint dragStart_;
     bool dragStarted_ = false;
+    bool infoHeld_ = false;
+    QTimer longPress_;
 #endif
 };

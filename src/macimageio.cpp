@@ -6,6 +6,9 @@
 #include <QColorSpace>
 #include <QImageReader>
 #include <QUrl>
+#include <QStringList>
+#include <QVector>
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <type_traits>
@@ -17,6 +20,58 @@ struct CfRelease {
 
 template <class Ref>
 using ScopedCF = std::unique_ptr<std::remove_pointer_t<Ref>, CfRelease>;
+
+ScopedCF<CGImageSourceRef> imageSource(const QString &path) {
+    const auto encoded = QUrl::fromLocalFile(path).toEncoded();
+    ScopedCF<CFURLRef> url(CFURLCreateWithBytes(nullptr, reinterpret_cast<const UInt8 *>(encoded.constData()),
+                                            encoded.size(), kCFStringEncodingUTF8, nullptr));
+    return ScopedCF<CGImageSourceRef>(url ? CGImageSourceCreateWithURL(url.get(), nullptr) : nullptr);
+}
+
+void appendProperties(QStringList &lines, CFTypeRef value, const QString &label, int depth) {
+    const QString indent(depth * 2, QChar(' '));
+    const auto type = CFGetTypeID(value);
+    if (type == CFDictionaryGetTypeID()) {
+        auto dictionary = static_cast<CFDictionaryRef>(value);
+        QVector<const void *> keys(CFDictionaryGetCount(dictionary));
+        CFDictionaryGetKeysAndValues(dictionary, keys.data(), nullptr);
+        std::sort(keys.begin(), keys.end(), [](const void *a, const void *b) {
+            return CFStringCompare(static_cast<CFStringRef>(a), static_cast<CFStringRef>(b), 0) == kCFCompareLessThan;
+        });
+        if (!label.isEmpty())
+            lines << indent + label;
+        for (const void *key : keys)
+            appendProperties(lines, CFDictionaryGetValue(dictionary, key), QString::fromCFString(static_cast<CFStringRef>(key)), depth + !label.isEmpty());
+    } else if (type == CFArrayGetTypeID()) {
+        auto array = static_cast<CFArrayRef>(value);
+        lines << indent + label;
+        for (CFIndex index = 0; index < CFArrayGetCount(array); ++index)
+            appendProperties(lines, CFArrayGetValueAtIndex(array, index), QString::number(index + 1), depth + 1);
+    } else {
+        QString text;
+        if (type == CFStringGetTypeID())
+            text = QString::fromCFString(static_cast<CFStringRef>(value));
+        else if (type == CFDataGetTypeID())
+            text = QString("二进制数据（%1 字节）").arg(CFDataGetLength(static_cast<CFDataRef>(value)));
+        else if (type == CFNumberGetTypeID()) {
+            auto number = static_cast<CFNumberRef>(value);
+            if (CFNumberIsFloatType(number)) {
+                double numeric = 0;
+                CFNumberGetValue(number, kCFNumberDoubleType, &numeric);
+                text = QString::number(numeric, 'g', 15);
+            } else {
+                qint64 numeric = 0;
+                CFNumberGetValue(number, kCFNumberSInt64Type, &numeric);
+                text = QString::number(numeric);
+            }
+        }
+        else {
+            ScopedCF<CFStringRef> description(CFCopyDescription(value));
+            text = QString::fromCFString(description.get());
+        }
+        lines << indent + label + ": " + text;
+    }
+}
 
 QSize imageSize(CGImageSourceRef source) {
     ScopedCF<CFDictionaryRef> properties(CGImageSourceCopyPropertiesAtIndex(source, 0, nullptr));
@@ -43,12 +98,7 @@ bool macAvifAvailable() {
 }
 
 QImage readMacAvif(const QString &path, int maxSide) {
-    const auto encoded = QUrl::fromLocalFile(path).toEncoded();
-    ScopedCF<CFURLRef> url(CFURLCreateWithBytes(nullptr, reinterpret_cast<const UInt8 *>(encoded.constData()),
-                                             encoded.size(), kCFStringEncodingUTF8, nullptr));
-    if (!url)
-        return {};
-    ScopedCF<CGImageSourceRef> source(CGImageSourceCreateWithURL(url.get(), nullptr));
+    const auto source = imageSource(path);
     if (!source)
         return {};
     const auto type = CGImageSourceGetType(source.get());
@@ -88,4 +138,16 @@ QImage readMacAvif(const QString &path, int maxSide) {
     CGContextDrawImage(context.get(), CGRectMake(0, 0, width, height), pixels.get());
     image.setColorSpace(QColorSpace::SRgb);
     return image;
+}
+
+QString readMacImageMetadata(const QString &path) {
+    const auto source = imageSource(path);
+    if (!source || CGImageSourceGetCount(source.get()) == 0)
+        return {};
+    const auto primary = CGImageSourceGetPrimaryImageIndex(source.get());
+    const ScopedCF<CFDictionaryRef> properties(CGImageSourceCopyPropertiesAtIndex(source.get(), primary, nullptr));
+    QStringList lines;
+    if (properties)
+        appendProperties(lines, properties.get(), {}, 0);
+    return lines.join('\n');
 }

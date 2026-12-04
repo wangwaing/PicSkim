@@ -14,10 +14,11 @@
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QScrollBar>
+#include <QMovie>
+#include <QWheelEvent>
 #include <QToolBar>
 #include <QMenuBar>
 #include <QMenu>
-#include <QToolButton>
 #include <algorithm>
 #include "imagelistmodel.h"
 #include "catalog.h"
@@ -27,6 +28,61 @@ class ViewerTests : public QObject {
     Q_OBJECT
 private slots:
 #ifdef Q_OS_MACOS
+    void longPressAndWheelAreIndependentOfWindowDrag() {
+        ImageCanvas canvas;
+        canvas.resize(320, 240);
+        QImage image(160, 100, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        canvas.setImage(image);
+        canvas.show();
+        auto *viewport = canvas.viewport();
+        const QPoint center = viewport->rect().center();
+        auto scroll = [&](int angle) {
+            QWheelEvent wheel(center, viewport->mapToGlobal(center), {}, {0, angle}, Qt::NoButton, Qt::NoModifier,
+                              Qt::NoScrollPhase, false);
+            QApplication::sendEvent(viewport, &wheel);
+        };
+        const double initial = canvas.zoom();
+        scroll(24);
+        QVERIFY(canvas.zoom() > initial && canvas.zoom() < initial * 1.2);
+        scroll(-24);
+        QVERIFY(qAbs(canvas.zoom() - initial) < .001);
+        QSignalSpy info(&canvas, &ImageCanvas::infoRequested);
+        QSignalSpy scrolled(&canvas, &ImageCanvas::infoScrolled);
+        QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, center);
+        QTRY_COMPARE(info.size(), 1);
+        QCOMPARE(info.first().at(0).toBool(), true);
+        scroll(-24);
+        QCOMPARE(scrolled.size(), 1);
+        QVERIFY(qAbs(canvas.zoom() - initial) < .001);
+        QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, center);
+        QCOMPARE(info.size(), 2);
+        QCOMPARE(info.last().at(0).toBool(), false);
+    }
+
+    void animatedGifPlaysAndClearsWhenSwitchingPhotos() {
+        QTemporaryDir fixture;
+        QFile gif(fixture.filePath("motion.gif"));
+        QVERIFY(gif.open(QIODevice::WriteOnly));
+        // A looping 2x2 GIF with a red frame and a green frame.
+        const auto bytes = QByteArray::fromBase64(
+            "R0lGODlhAgACAIAAAPAAAACqACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAACBARBEAUAIfkEAAoAAAAsAAAAAAIAAgAAAgQMwzAFADs=");
+        QCOMPARE(gif.write(bytes), bytes.size());
+        gif.close();
+        MainWindow window;
+        window.show();
+        QVERIFY(window.openPath(gif.fileName()));
+        QTRY_VERIFY(window.canvas()->hasImage());
+        auto *movie = window.canvas()->findChild<QMovie *>();
+        QVERIFY(movie);
+        QSignalSpy frames(movie, &QMovie::frameChanged);
+        QTRY_VERIFY(frames.size() >= 2);
+        QVERIFY(frames.first().at(0).toInt() != frames.at(1).at(0).toInt());
+        window.close();
+        QCOMPARE(movie->state(), QMovie::NotRunning);
+        QVERIFY(movie->fileName().isEmpty());
+    }
+
     void macBrowsingModesRemainAvailableWithoutToolbar() {
         MainWindow window;
         QVERIFY(window.findChildren<QToolBar *>().isEmpty());
@@ -42,7 +98,12 @@ private slots:
             QCOMPARE(window.mode(), mode);
             QVERIFY(actions.at(mode)->isChecked());
         }
-        const auto *pin = window.centralWidget()->findChild<QToolButton *>();
+        const auto actionsForWindow = window.findChildren<QAction *>();
+        const auto item = std::find_if(actionsForWindow.begin(), actionsForWindow.end(), [](QAction *action) {
+            return action->text() == "置顶";
+        });
+        QVERIFY(item != actionsForWindow.end());
+        const auto *pin = *item;
         QVERIFY(pin);
         QVERIFY(pin->isCheckable());
         QVERIFY(!pin->isChecked());

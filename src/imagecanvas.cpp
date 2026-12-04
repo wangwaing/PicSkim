@@ -5,6 +5,8 @@
 #include <QScrollBar>
 #include <QWheelEvent>
 #include <QMouseEvent>
+#include <QMovie>
+#include <cmath>
 ImageCanvas::ImageCanvas(QWidget *parent) : QGraphicsView(parent) {
     setScene(new QGraphicsScene(this)); item_ = scene()->addPixmap(QPixmap());
     item_->setTransformationMode(Qt::SmoothTransformation);
@@ -12,6 +14,12 @@ ImageCanvas::ImageCanvas(QWidget *parent) : QGraphicsView(parent) {
     setTransformationAnchor(AnchorUnderMouse);
 #ifdef Q_OS_MACOS
     viewport()->setCursor(Qt::ArrowCursor);
+    longPress_.setSingleShot(true);
+    longPress_.setInterval(450);
+    connect(&longPress_, &QTimer::timeout, this, [this] {
+        infoHeld_ = true;
+        emit infoRequested(true);
+    });
 #else
     setDragMode(ScrollHandDrag);
 #endif
@@ -19,12 +27,23 @@ ImageCanvas::ImageCanvas(QWidget *parent) : QGraphicsView(parent) {
     message_ = new QLabel(viewport()); message_->setAlignment(Qt::AlignCenter); message_->setWordWrap(true);
     message_->setStyleSheet("color: #bbc0ca; font-size: 17px; background: transparent; padding: 30px;");
     message_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    movie_ = new QMovie(this);
+    connect(movie_, &QMovie::frameChanged, this, [this] {
+        if (hasImage())
+            item_->setPixmap(movie_->currentPixmap());
+    });
     showPlaceholder();
 }
 void ImageCanvas::setMessage(const QString &text, bool isError) {
 #ifdef Q_OS_MACOS
+    longPress_.stop();
+    if (infoHeld_) {
+        infoHeld_ = false;
+        emit infoRequested(false);
+    }
     dragTarget_ = DragTarget::None;
 #endif
+    stopMovie();
     image_ = {}; item_->setPixmap({}); error_ = isError ? text : QString();
     message_->setText(text); message_->setGeometry(viewport()->rect()); message_->show();
 }
@@ -38,9 +57,40 @@ void ImageCanvas::showPlaceholder() {
     fit();
 }
 void ImageCanvas::setImage(const QImage &image) {
+    stopMovie();
     image_ = image; error_.clear(); rotation_ = 0; item_->setRotation(0);
     item_->setPixmap(QPixmap::fromImage(image)); item_->setTransformOriginPoint(item_->boundingRect().center());
     scene()->setSceneRect(item_->sceneBoundingRect()); message_->hide(); fit();
+}
+void ImageCanvas::playGif(const QString &path) {
+    movie_->setFormat("gif");
+    movie_->setFileName(path);
+    if (isVisible() && movie_->isValid())
+        movie_->start();
+}
+void ImageCanvas::stopMovie() {
+    movie_->stop();
+    if (!movie_->fileName().isEmpty())
+        movie_->setFileName({});
+}
+void ImageCanvas::showEvent(QShowEvent *event) {
+    QGraphicsView::showEvent(event);
+    if (movie_->state() == QMovie::Paused)
+        movie_->setPaused(false);
+    else if (!movie_->fileName().isEmpty() && movie_->currentFrameNumber() < 0)
+        movie_->start();
+}
+void ImageCanvas::hideEvent(QHideEvent *event) {
+#ifdef Q_OS_MACOS
+    longPress_.stop();
+    if (infoHeld_) {
+        infoHeld_ = false;
+        emit infoRequested(false);
+    }
+#endif
+    if (movie_->state() == QMovie::Running)
+        movie_->setPaused(true);
+    QGraphicsView::hideEvent(event);
 }
 double ImageCanvas::zoom() const { return transform().m11(); }
 void ImageCanvas::fit() {
@@ -56,8 +106,24 @@ void ImageCanvas::zoomBy(double factor) {
 void ImageCanvas::rotate() { if(!hasImage()) return; rotation_ = (rotation_+90)%360; item_->setRotation(rotation_); scene()->setSceneRect(item_->sceneBoundingRect()); if(fitting_) fit(); }
 void ImageCanvas::resizeEvent(QResizeEvent *event) { QGraphicsView::resizeEvent(event); message_->setGeometry(viewport()->rect()); if(fitting_) fit(); }
 void ImageCanvas::wheelEvent(QWheelEvent *event) {
+#ifdef Q_OS_MACOS
+    if (hasImage()) {
+        const int pixels = event->pixelDelta().y();
+        const int angle = event->angleDelta().y();
+        if (infoHeld_)
+            emit infoScrolled(pixels ? pixels : angle / 3);
+        else if (pixels || angle)
+            zoomBy(std::exp(qBound(-2.0, pixels ? pixels * 0.0025 : angle * std::log(1.2) / 120.0, 2.0)));
+        event->accept();
+        return;
+    }
+#endif
     if(event->modifiers() & Qt::ControlModifier) { const int delta = event->angleDelta().y() ? event->angleDelta().y() : event->pixelDelta().y(); if(delta) zoomBy(delta>0 ? 1.2 : 1/1.2); event->accept(); }
     else QGraphicsView::wheelEvent(event);
+}
+
+bool ImageCanvas::imageContains(const QPoint &point) const {
+    return hasImage() && item_->boundingRect().contains(item_->mapFromScene(mapToScene(point)));
 }
 
 #ifdef Q_OS_MACOS
@@ -75,6 +141,8 @@ void ImageCanvas::mousePressEvent(QMouseEvent *event) {
         dragStart_ = panImage ? QPoint(horizontalScrollBar()->value(), verticalScrollBar()->value())
                               : window()->pos();
         dragStarted_ = false;
+        if (!panImage && imageContains(event->position().toPoint()))
+            longPress_.start();
         event->accept();
         return;
     }
@@ -88,9 +156,12 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
     }
     event->accept();
     const QPoint delta = event->globalPosition().toPoint() - dragOrigin_;
+    if (infoHeld_)
+        return;
     if (!dragStarted_ && delta.manhattanLength() < QApplication::startDragDistance())
         return;
     dragStarted_ = true;
+    longPress_.stop();
     if (dragTarget_ == DragTarget::Image) {
         horizontalScrollBar()->setValue(dragStart_.x() - delta.x());
         verticalScrollBar()->setValue(dragStart_.y() - delta.y());
@@ -101,6 +172,11 @@ void ImageCanvas::mouseMoveEvent(QMouseEvent *event) {
 
 void ImageCanvas::mouseReleaseEvent(QMouseEvent *event) {
     if (event->button() == Qt::LeftButton && dragTarget_ != DragTarget::None) {
+        longPress_.stop();
+        if (infoHeld_) {
+            infoHeld_ = false;
+            emit infoRequested(false);
+        }
         dragTarget_ = DragTarget::None;
         event->accept();
         return;
@@ -116,12 +192,12 @@ void ImageCanvas::mouseDoubleClickEvent(QMouseEvent *event) {
         return;
     }
     dragTarget_ = DragTarget::None;
+    longPress_.stop();
     event->accept();
     if (!hasImage()) {
         emit openImageRequested();
     } else {
-        const QPointF imagePosition = item_->mapFromScene(mapToScene(event->position().toPoint()));
-        if (item_->boundingRect().contains(imagePosition))
+        if (imageContains(event->position().toPoint()))
             emit closeImageRequested();
     }
 #else
