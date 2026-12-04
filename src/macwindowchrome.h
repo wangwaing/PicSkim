@@ -3,6 +3,7 @@
 #include <QRect>
 #include <QImage>
 #include <QString>
+#include <functional>
 #include "macimageio.h"
 
 class QWidget;
@@ -32,6 +33,7 @@ struct Commands {
 };
 
 void showBackdrop(QWidget &widget);
+void trackPointer(QWidget &widget, std::function<void()> changed);
 int titleBarHeight(QWidget &widget);
 void update(QWidget &widget, const Overlays &overlays, const Commands &commands);
 void scrollInfo(QWidget &widget, int distance);

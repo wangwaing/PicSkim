@@ -8,7 +8,11 @@ project(PicSkim VERSION ${picskim_version} LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent Svg Test)
+if(APPLE)
+  find_package(Qt6 6.9 REQUIRED COMPONENTS Widgets Concurrent Svg Test)
+else()
+  find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Concurrent Svg Test)
+endif()
 add_library(viewer STATIC src/catalog.cpp src/imagecanvas.cpp src/imagelistmodel.cpp src/mainwindow.cpp)
 target_include_directories(viewer PUBLIC src)
 target_link_libraries(viewer PUBLIC Qt6::Widgets Qt6::Concurrent Qt6::Svg)
@@ -19,7 +23,7 @@ set_target_properties(PicSkim PROPERTIES
   MACOSX_BUNDLE_GUI_IDENTIFIER "local.lightview.viewer"
   MACOSX_BUNDLE_BUNDLE_NAME "影见 PicSkim"
   MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
-  MACOSX_BUNDLE_BUNDLE_VERSION "10"
+  MACOSX_BUNDLE_BUNDLE_VERSION "11"
 )
 if(APPLE)
   enable_language(OBJCXX)

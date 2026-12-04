@@ -1,9 +1,14 @@
 #pragma once
 #include <QStringList>
 #include <QImage>
+#include <functional>
 class Catalog {
 public:
     bool open(const QString &path);
+    bool prepare(const QString &path);
+    static bool canOpen(const QString &path);
+    QStringList scan(const std::function<bool()> &canceled = {}) const;
+    void applyScan(QStringList files);
     const QStringList &files() const { return files_; }
     int current() const { return current_; }
     void select(int index);

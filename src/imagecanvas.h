@@ -18,6 +18,7 @@ public:
     double zoom() const;
     int rotation() const { return rotation_; }
     bool hasImage() const { return !image_.isNull(); }
+    const QImage &image() const { return image_; }
     QString error() const { return error_; }
 signals:
     void navigate(int delta);

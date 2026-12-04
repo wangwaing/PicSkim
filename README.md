@@ -42,7 +42,7 @@ Mac 版关闭最后一个看图窗口后，影见默认继续运行。再次点�
 
 ## 构建和打包（供后续助手维护）
 
-依赖 C++17、CMake 3.24+、Qt 6.5+ Widgets / Concurrent / Svg / Test。Mac 的实际 Qt 版本和最低系统以验证记录为准。
+依赖 C++17、CMake 3.24+ 和 Qt Widgets / Concurrent / Svg / Test。Mac 构建至少需要 Qt 6.9，Windows 构建至少需要 Qt 6.5。Mac 发行包的实际 Qt 版本和最低系统以验证记录为准。
 
 Mac：运行 `scripts/build-mac.sh`；打包运行 `scripts/package-mac.sh`。只安装 `cmake qtbase qtimageformats qtsvg` 即可，不需完整 Qt 套件。`QT_PREFIX` 可指定其他 Qt 安装。精简镜像使用官方 Qt macOS 6.12.1 SDK（包含 Qt Base、Qt SVG、Qt Image Formats）。将 `QT_PREFIX` 指向该 SDK 后运行 `scripts/package-mac.sh --compact`，构建输出默认位于 `build-compact/`，镜像采用 LZMA 压缩并放在 `开发版/`。在本地项目工作区使用时，镜像仍放在与 `应用/` 同级的 `开发版/`。
 

@@ -220,7 +220,10 @@ private slots:
         }
         QVERIFY(target->acceptDrops());
         QMimeData mime;
-        mime.setUrls({QUrl::fromLocalFile(dropped)});
+        QFile notes(fixture.filePath("notes.txt"));
+        QVERIFY(notes.open(QIODevice::WriteOnly));
+        notes.close();
+        mime.setUrls({QUrl::fromLocalFile(notes.fileName()), QUrl::fromLocalFile(dropped)});
         const QPoint position(20, 20);
         QDragEnterEvent enter(position, Qt::CopyAction | Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(target, &enter);
@@ -437,6 +440,92 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(model.image(0) != nullptr,10000);
         QCOMPARE(model.imageSize(0), QSize(100,200));
         model.setFiles({}); QCOMPARE(model.rowCount(), 0); QVERIFY(model.image(0)==nullptr);
+    }
+    void extremeAspectRatioAndPreviewReuse() {
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        QStringList paths;
+        for (const QSize size : {QSize(20000,4), QSize(4,20000)}) {
+            QImage image(size, QImage::Format_RGB32);
+            image.fill(Qt::green);
+            paths << fixture.filePath(QString::number(size.width()) + ".png");
+            QVERIFY(image.save(paths.last()));
+        }
+        ImageListModel model;
+        model.setFiles(paths);
+        QSignalSpy changed(&model, &QAbstractItemModel::dataChanged);
+        model.request(1);
+        QTRY_VERIFY(model.image(1));
+        QCOMPARE(model.image(1)->size(), QSize(1,384));
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(qvariant_cast<QModelIndex>(changed.first()[0]).row(), 1);
+        QCOMPARE(qvariant_cast<QModelIndex>(changed.first()[1]).row(), 1);
+        model.request(0);
+        QTRY_VERIFY(model.image(0));
+        QCOMPARE(model.image(0)->size(), QSize(384,1));
+        const auto cachedKey = model.image(0)->cacheKey();
+        model.setPreviewSize(1600);
+        model.request(0);
+        model.request(1);
+        QTRY_VERIFY(model.image(0) && model.image(1));
+        QCOMPARE(model.image(0)->size(), QSize(1600,1));
+        QCOMPARE(model.image(1)->size(), QSize(1,1600));
+        model.setPreviewSize(384);
+        QVERIFY(model.image(0) && model.image(1));
+        QCOMPARE(model.image(0)->cacheKey(), cachedKey);
+    }
+    void leavingSingleViewWhileDecoding_data() {
+        QTest::addColumn<int>("mode");
+        QTest::newRow("thumbnails") << 0;
+        QTest::newRow("continuous") << 2;
+    }
+    void leavingSingleViewWhileDecoding() {
+        QFETCH(int, mode);
+        QTemporaryDir fixture;
+        QImage image(2400,1800,QImage::Format_RGB32);
+        image.fill(Qt::darkYellow);
+        const auto path = fixture.filePath("large.png");
+        QVERIFY(image.save(path));
+        MainWindow window;
+        window.resize(740,460);
+        window.show();
+        QVERIFY(window.openPath(path));
+        window.setMode(mode);
+        const auto geometry = window.geometry();
+        auto *list = window.findChild<QListView *>();
+        QVERIFY(list && list->isVisible());
+        QTest::qWait(350);
+        QCOMPARE(window.mode(), mode);
+        QCOMPARE(window.geometry(), geometry);
+        QVERIFY(!window.canvas()->hasImage());
+        window.setMode(1);
+        QTRY_COMPARE(window.canvas()->scene()->items().first()->boundingRect().size(), QSizeF(image.size()));
+    }
+    void firstImagePrecedesDirectoryListing() {
+        QTemporaryDir fixture;
+        QImage image(57,31,QImage::Format_RGB32);
+        image.fill(Qt::cyan);
+        for (const auto *name : {"2.png","20.png","1.png"})
+            QVERIFY(image.save(fixture.filePath(name)));
+        MainWindow window;
+        window.show();
+        auto *list = window.findChild<QListView *>();
+        QVERIFY(list);
+        auto *model = list->model();
+        bool imageWasAlreadyDisplayed = false;
+        connect(model, &QAbstractItemModel::modelReset, &window, [&] {
+            if (model->rowCount() == 3)
+                imageWasAlreadyDisplayed = window.canvas()->hasImage();
+        });
+        QVERIFY(window.openPath(fixture.filePath("2.png")));
+        QCOMPARE(model->rowCount(), 1);
+        QTRY_COMPARE(model->rowCount(), 3);
+        QVERIFY(imageWasAlreadyDisplayed);
+        QCOMPARE(list->currentIndex().data().toString(), QString("2.png"));
+        QCOMPARE(model->index(0,0).data().toString(), QString("1.png"));
+        QCOMPARE(model->index(2,0).data().toString(), QString("20.png"));
+        QTest::keyClick(&window, Qt::Key_Right);
+        QCOMPARE(list->currentIndex().data().toString(), QString("20.png"));
     }
     void latestSelectionWins() {
         QTemporaryDir temp;

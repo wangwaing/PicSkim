@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QCollator>
@@ -46,30 +47,59 @@ QImage readSvg(const QString &path, int maxSide) {
 }
 }
 bool Catalog::open(const QString &path) {
+    if (!prepare(path))
+        return false;
+    applyScan(scan());
+    return true;
+}
+bool Catalog::canOpen(const QString &path) {
+    const QFileInfo input(path);
+    return input.isReadable() && (input.isDir() ||
+        (input.isFile() && imageSuffixSupported(input.suffix().toLower().toLatin1(), QImageReader::supportedImageFormats())));
+}
+bool Catalog::prepare(const QString &path) {
     QFileInfo input(path);
     if (!input.exists() || !input.isReadable()) { error_ = "无法访问所选位置，请检查文件是否存在及访问权限。"; return false; }
-    QDir dir(input.isDir() ? input.absoluteFilePath() : input.absolutePath());
-    if (input.isDir() && !dir.isReadable()) { error_ = "没有读取此文件夹的权限。"; return false; }
-    const auto formats = QImageReader::supportedImageFormats();
-    if (!input.isDir() && (!input.isFile() || !imageSuffixSupported(input.suffix().toLower().toLatin1(), formats))) {
+    if (!canOpen(path)) {
         error_ = "当前开发版尚不支持这种文件格式。"; return false;
     }
-    QStringList files;
-    for (const auto &info : dir.entryInfoList(QDir::Files | QDir::Readable, QDir::NoSort)) {
-        if (imageSuffixSupported(info.suffix().toLower().toLatin1(), formats))
-            files << info.absoluteFilePath();
+    const bool directory = input.isDir();
+    directory_ = directory ? input.absoluteFilePath() : input.absolutePath();
+    files_ = directory ? QStringList{} : QStringList{input.absoluteFilePath()};
+    current_ = files_.isEmpty() ? -1 : 0;
+    error_.clear();
+    return true;
+}
+QStringList Catalog::scan(const std::function<bool()> &canceled) const {
+    const auto formats = QImageReader::supportedImageFormats();
+    const QString selected = currentPath();
+    QStringList names;
+    QDirIterator entries(directory_, QDir::Files | QDir::Readable);
+    while (entries.hasNext()) {
+        if (canceled && canceled())
+            return {};
+        entries.next();
+        if (imageSuffixSupported(entries.fileInfo().suffix().toLower().toLatin1(), formats))
+            names.append(entries.fileName());
     }
-    if (!input.isDir() && !files.contains(input.absoluteFilePath())) {
-        files.append(input.absoluteFilePath());
-    }
+    if (!selected.isEmpty() && !names.contains(QFileInfo(selected).fileName()))
+        names.append(QFileInfo(selected).fileName());
+    if (canceled && canceled())
+        return {};
     QCollator collator(QLocale("zh_CN")); collator.setNumericMode(true); collator.setCaseSensitivity(Qt::CaseInsensitive);
-    std::sort(files.begin(), files.end(), [&collator](const QString &a, const QString &b) {
-        const int order = collator.compare(QFileInfo(a).fileName(), QFileInfo(b).fileName());
+    std::sort(names.begin(), names.end(), [&collator](const QString &a, const QString &b) {
+        const int order = collator.compare(a, b);
         return order == 0 ? a < b : order < 0;
     });
-    files_ = files; directory_ = dir.absolutePath(); error_.clear();
-    current_ = files_.isEmpty() ? -1 : input.isDir() ? 0 : files_.indexOf(input.absoluteFilePath());
-    return true;
+    const QDir directory(directory_);
+    for (auto &name : names)
+        name = directory.absoluteFilePath(name);
+    return names;
+}
+void Catalog::applyScan(QStringList files) {
+    const auto selected = currentPath();
+    files_ = std::move(files);
+    current_ = files_.isEmpty() ? -1 : selected.isEmpty() ? 0 : files_.indexOf(selected);
 }
 void Catalog::select(int index) { if(index >= 0 && index < files_.size()) current_ = index; }
 void Catalog::step(int delta) { if(!files_.isEmpty()) current_ = qBound(0, current_ + delta, int(files_.size()) - 1); }
@@ -86,13 +116,17 @@ QImage readImage(const QString &path, QString *error, int maxSide) {
     if(maxSide > 0) {
         const QSize size = reader.size();
         if(size.isValid() && qMax(size.width(),size.height()) > maxSide)
-            reader.setScaledSize(size.scaled(maxSide,maxSide,Qt::KeepAspectRatio));
+            reader.setScaledSize(size.scaled(maxSide,maxSide,Qt::KeepAspectRatio).expandedTo(QSize(1,1)));
     }
     QImage image = reader.read();
 #ifdef Q_OS_MACOS
     if (image.isNull() && suffix == "avif")
         image = readMacAvif(path, maxSide);
 #endif
+    if (maxSide > 0 && qMax(image.width(), image.height()) > maxSide) {
+        const auto preview = image.size().scaled(maxSide, maxSide, Qt::KeepAspectRatio).expandedTo(QSize(1,1));
+        image = image.scaled(preview, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
     if(error) *error = image.isNull() ? QString("无法读取图片：%1").arg(reader.errorString()) : QString();
     return image;
 }

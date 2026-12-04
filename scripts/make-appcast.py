@@ -7,7 +7,9 @@ from html import escape
 from pathlib import Path
 import plistlib
 import subprocess
+import tempfile
 from xml.etree import ElementTree as ET
+import zipfile
 
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 REPO = "https://github.com/wangwaing/PicSkim"
@@ -23,13 +25,51 @@ parser.add_argument("--sign-update", required=True, type=Path, help="Sparkle sig
 parser.add_argument("--account", default="PicSkim", help="Signing key account in the login Keychain")
 args = parser.parse_args()
 
-with (args.app / "Contents/Info.plist").open("rb") as plist:
-    info = plistlib.load(plist)
-version = info["CFBundleShortVersionString"]
-build = info["CFBundleVersion"]
-minimum = info["LSMinimumSystemVersion"]
-if not minimum:
-    parser.error("The app must declare a minimum system version")
+
+def app_info(bundle):
+    with (bundle / "Contents/Info.plist").open("rb") as plist:
+        return plistlib.load(plist)
+
+
+def archive_info(archive):
+    if archive.suffix.lower() == ".zip":
+        with zipfile.ZipFile(archive) as package:
+            plists = [
+                name for name in package.namelist()
+                if Path(name).parts[-3:] == ("PicSkim.app", "Contents", "Info.plist")
+                and not name.startswith("__MACOSX/")
+            ]
+            if len(plists) != 1:
+                raise ValueError("Expected exactly one PicSkim.app in the ZIP")
+            return plistlib.loads(package.read(plists[0]))
+    if archive.suffix.lower() == ".dmg":
+        with tempfile.TemporaryDirectory(prefix="picskim-appcast-") as mountpoint:
+            subprocess.run(
+                ["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint",
+                 mountpoint, str(archive.resolve())],
+                check=True, stdout=subprocess.DEVNULL,
+            )
+            try:
+                return app_info(Path(mountpoint) / "PicSkim.app")
+            finally:
+                subprocess.run(
+                    ["/usr/bin/hdiutil", "detach", mountpoint], check=True, stdout=subprocess.DEVNULL,
+                )
+    raise ValueError("Expected a DMG or ZIP release archive")
+
+
+keys = ("CFBundleShortVersionString", "CFBundleVersion", "LSMinimumSystemVersion", "CFBundleIdentifier")
+try:
+    info = app_info(args.app)
+    packaged = archive_info(args.archive)
+    for key in keys:
+        if not isinstance(info.get(key), str) or not info[key]:
+            raise ValueError(f"Verified app is missing {key}")
+        if packaged.get(key) != info[key]:
+            raise ValueError(f"Archive {key} is {packaged.get(key)!r}; expected {info[key]!r}")
+except (OSError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile, plistlib.InvalidFileException) as error:
+    parser.error(str(error))
+version, build, minimum, _ = (info[key] for key in keys)
 if args.output.suffix != ".xml":
     parser.error("The appcast filename must end in .xml")
 

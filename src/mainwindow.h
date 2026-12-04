@@ -1,5 +1,6 @@
 #pragma once
 #include <QMainWindow>
+#include <QFuture>
 #include <QPointer>
 #include <QThreadPool>
 #include <functional>
@@ -43,6 +44,7 @@ protected:
     void dropEvent(QDropEvent *) override;
     void closeEvent(QCloseEvent *) override;
 #ifdef Q_OS_MACOS
+    bool event(QEvent *event) override;
     void showEvent(QShowEvent *) override;
     void hideEvent(QHideEvent *) override;
 #endif
@@ -50,14 +52,17 @@ private:
     bool handleFileDrag(QDropEvent *);
     void choose(bool folder);
     void clearImage();
+    void startCatalogScan();
     void showCurrent();
     void step(int delta);
     void updateStatus();
 #ifdef Q_OS_MACOS
     void updateWindowChrome();
+    void scheduleWindowChrome();
+    void loadPhotoCard();
     void placeImageWindow(const QSize &imageSize);
     std::array<QAction *, 3> modeActions_{};
-    QTimer *chromeTimer_;
+    QTimer *chromeTimer_ = nullptr;
     QTimer *statusTimer_;
     QTimer *zoomHintTimer_;
     QAction *pinAction_;
@@ -65,6 +70,9 @@ private:
     QString statusText_, transientStatus_, zoomText_;
     QElapsedTimer zoomPulse_;
     MacWindowChrome::PhotoCard photoCard_;
+    QThreadPool photoPool_;
+    QFuture<void> photoTask_;
+    bool photoPending_ = false;
     bool infoHeld_ = false;
 #endif
     Catalog catalog_;
@@ -82,6 +90,11 @@ private:
     QPointer<QFileDialog> fileDialog_;
     QAction *previous_, *next_, *zoomIn_, *zoomOut_, *fit_, *actual_, *rotate_;
     QThreadPool decodePool_;
+    QFuture<void> decodeTask_;
+    QThreadPool catalogPool_;
+    QFuture<QStringList> catalogScan_;
+    bool catalogScanPending_ = false;
+    int catalogGeneration_ = 0;
     int mode_=0, loadGeneration_=0;
     QSize currentSize_;
     QString loadedPath_;

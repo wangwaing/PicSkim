@@ -7,9 +7,19 @@
 #include <QListView>
 ImageListModel::ImageListModel(QObject *parent) : QAbstractListModel(parent) { pool_.setMaxThreadCount(2); }
 void ImageListModel::setFiles(const QStringList &files) {
-    beginResetModel(); ++generation_; pool_.clear(); files_=files; cache_.clear(); pending_.clear(); failed_.clear(); sizes_.clear(); endResetModel();
+    beginResetModel();
+    ++generation_;
+    for (auto &task : pending_)
+        task.cancel();
+    files_ = files;
+    cache_.clear();
+    pending_.clear();
+    failed_.clear();
+    sizes_.clear();
+    throttled_ = false;
+    endResetModel();
 }
-void ImageListModel::setPreviewSize(int side) { if(side == maxSide_) return; maxSide_ = side; setFiles(files_); }
+void ImageListModel::setPreviewSize(int side) { maxSide_ = side; }
 int ImageListModel::rowCount(const QModelIndex &parent) const { return parent.isValid() ? 0 : files_.size(); }
 QVariant ImageListModel::data(const QModelIndex &index, int role) const {
     if(!index.isValid() || index.row() >= files_.size()) return {};
@@ -17,33 +27,63 @@ QVariant ImageListModel::data(const QModelIndex &index, int role) const {
     if(role==Qt::ToolTipRole) return files_[index.row()];
     return {};
 }
-const QImage *ImageListModel::image(int row) const { return cache_.object(row); }
+const QImage *ImageListModel::image(int row) const {
+    return row >= 0 && row < files_.size() ? cache_.object({files_[row], maxSide_}) : nullptr;
+}
 void ImageListModel::request(int row) const {
-    if(row < 0 || row >= files_.size() || cache_.contains(row) || pending_.contains(row) || failed_.contains(row)) return;
+    const PreviewRequest request{row, maxSide_};
+    if (row < 0 || row >= files_.size() || image(row) || pending_.contains(request) || failed_.contains(request))
+        return;
     // Keep rapid scrolling from queuing a whole directory.
-    if(pending_.size() >= 6) return;
-    pending_.insert(row); const int generation = generation_;
+    if (pending_.size() >= 6) {
+        throttled_ = true;
+        return;
+    }
+    const int generation = generation_;
+    const PreviewKey key{files_[row], maxSide_};
     auto *self = const_cast<ImageListModel *>(this);
     auto *watcher = new QFutureWatcher<QImage>(self);
-    connect(watcher,&QFutureWatcher<QImage>::finished,self,[self,watcher,row,generation] {
-        if(watcher->isCanceled()) { watcher->deleteLater(); return; }
-        QImage img=watcher->result(); watcher->deleteLater();
-        if(generation != self->generation_) return;
-        self->pending_.remove(row);
-        if(img.isNull()) self->failed_.insert(row);
-        else { self->sizes_.insert(row,img.size()); self->cache_.insert(row,new QImage(img),qMax(1,int(img.sizeInBytes()/1024))); }
-        // Repaint visible placeholders too, so deferred requests are scheduled.
-        emit self->dataChanged(self->index(0),self->index(self->rowCount()-1));
+    connect(watcher, &QFutureWatcher<QImage>::finished, self, [self, watcher, request, key, generation] {
+        watcher->deleteLater();
+        if (generation != self->generation_)
+            return;
+        self->pending_.remove(request);
+        if (!watcher->isCanceled()) {
+            QImage image = watcher->result();
+            const bool currentSize = key.second == self->maxSide_;
+            if (image.isNull()) {
+                self->failed_.insert(request);
+            } else {
+                const auto size = image.size();
+                const bool newSize = !self->sizes_.contains(request);
+                self->sizes_.insert(request, size);
+                const int cost = qMax(1, int((image.sizeInBytes() + 1023) / 1024));
+                self->cache_.insert(key, new QImage(std::move(image)), cost);
+                if (currentSize && newSize)
+                    emit self->previewSizeDiscovered(size);
+            }
+            if (currentSize) {
+                const auto index = self->index(request.first);
+                emit self->dataChanged(index, index);
+            }
+        }
+        if (self->pending_.isEmpty() && self->throttled_) {
+            self->throttled_ = false;
+            emit self->previewSlotsAvailable();
+        }
     });
-    const QString path = files_[row]; const int maxSide = maxSide_;
-    watcher->setFuture(QtConcurrent::run(&pool_,[path,maxSide] { return readImage(path,nullptr,maxSide); }));
+    const auto task = QtConcurrent::run(&pool_, [key] { return readImage(key.first, nullptr, key.second); });
+    pending_.insert(request, task);
+    watcher->setFuture(task);
+}
+int ImageDelegate::continuousHeight(int width, QSize image) {
+    return image.isValid() ? qBound(90, int(double(width) * image.height() / image.width()) + 38, 12000) : 450;
 }
 QSize ImageDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const {
     if(!continuous) return {208,190};
     const auto *view = qobject_cast<const QListView *>(parent());
     const int width = view ? qMax(100,view->viewport()->width()-24) : qMax(100,option.rect.width()-24);
-    const QSize size=model_->imageSize(index.row());
-    return {width,size.isValid() ? qBound(90,int(double(width)*size.height()/size.width())+38,12000) : 450};
+    return {width, continuousHeight(width, model_->imageSize(index.row()))};
 }
 void ImageDelegate::paint(QPainter *p,const QStyleOptionViewItem &opt,const QModelIndex &index) const {
     p->save(); p->setRenderHint(QPainter::SmoothPixmapTransform);
@@ -63,7 +103,7 @@ void ImageDelegate::paint(QPainter *p,const QStyleOptionViewItem &opt,const QMod
 #endif
     QRect frame=area.adjusted(10,10,-10,-30);
     if(const auto *img=model_->image(index.row())) {
-        QSize size=img->size().scaled(frame.size(),Qt::KeepAspectRatio);
+        QSize size=img->size().scaled(frame.size(),Qt::KeepAspectRatio).expandedTo(QSize(1,1));
         QRect target(QPoint(0,0),size); target.moveCenter(frame.center()); p->drawImage(target,*img);
     } else {
 #ifdef Q_OS_MACOS

@@ -29,7 +29,9 @@ protected:
 Q_LOGGING_CATEGORY(imageOpenLog, "picskim.imageopen", QtWarningMsg)
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setWindowTitle("影见 PicSkim · 开发版"); resize(1100,760); setAcceptDrops(true); decodePool_.setMaxThreadCount(1);
+    catalogPool_.setMaxThreadCount(1);
 #ifdef Q_OS_MACOS
+    photoPool_.setMaxThreadCount(1);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
     setWindowFlag(Qt::ExpandedClientAreaHint);
     setWindowFlag(Qt::NoTitleBarBackgroundHint);
@@ -104,11 +106,27 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     list_->setStyleSheet("QListView {background:#17191d; border:0; padding:8px;}");
 #endif
     delegate_=new ImageDelegate(model_,list_); list_->setItemDelegate(delegate_); stack_->addWidget(list_);
+    auto *previewLayout = new QTimer(this);
+    previewLayout->setSingleShot(true);
+    previewLayout->setInterval(16);
+    connect(model_, &ImageListModel::previewSizeDiscovered, this, [this, previewLayout](QSize size) {
+        const int width = qMax(100, list_->viewport()->width() - 24);
+        if (mode_ == 2 && ImageDelegate::continuousHeight(width, size) != ImageDelegate::continuousHeight(width, {})
+            && !previewLayout->isActive())
+            previewLayout->start();
+    });
+    connect(previewLayout, &QTimer::timeout, this, [this] {
+        if (mode_ == 2)
+            list_->doItemsLayout();
+    });
+    connect(model_, &ImageListModel::previewSlotsAvailable, list_->viewport(), qOverload<>(&QWidget::update));
     canvas_=new ImageCanvas; stack_->addWidget(canvas_);
     list_->viewport()->installEventFilter(this);
     canvas_->viewport()->setAcceptDrops(true);
     canvas_->viewport()->installEventFilter(this);
 #ifdef Q_OS_MACOS
+    list_->viewport()->setMouseTracking(true);
+    canvas_->viewport()->setMouseTracking(true);
     pinAction_ = view->addAction("置顶");
     pinAction_->setCheckable(true);
     connect(pinAction_, &QAction::toggled, this, [this] { updateWindowChrome(); });
@@ -126,10 +144,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     zoomHintTimer_->setSingleShot(true);
     connect(zoomHintTimer_, &QTimer::timeout, this, &MainWindow::updateWindowChrome);
     chromeTimer_ = new QTimer(this);
-    chromeTimer_->setInterval(40);
+    chromeTimer_->setSingleShot(true);
     connect(chromeTimer_, &QTimer::timeout, this, &MainWindow::updateWindowChrome);
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, &MainWindow::scheduleWindowChrome);
     connect(canvas_, &ImageCanvas::infoRequested, this, [this](bool visible) {
         infoHeld_ = visible;
+        if (visible)
+            loadPhotoCard();
         updateWindowChrome();
     });
     connect(canvas_, &ImageCanvas::infoScrolled, this, [this](int distance) {
@@ -137,8 +158,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     });
     connect(canvas_, &ImageCanvas::wheelZoomed, this, [this](double scale, bool snapped) {
         zoomText_ = QString("%1%").arg(qRound(scale * 100));
-        if (snapped)
+        if (snapped) {
             zoomPulse_.restart();
+            QTimer::singleShot(170, Qt::PreciseTimer, this, &MainWindow::updateWindowChrome);
+        }
         zoomHintTimer_->start(720);
         updateWindowChrome();
     });
@@ -193,14 +216,19 @@ void MainWindow::choose(bool folder) {
 }
 
 void MainWindow::clearImage() {
+    ++catalogGeneration_;
+    catalogScan_.cancel();
+    catalogScanPending_ = false;
     ++loadGeneration_;
-    decodePool_.clear();
+    decodeTask_.cancel();
     catalog_ = Catalog{};
     model_->setFiles({});
     loadedPath_.clear();
     currentSize_ = {};
 #ifdef Q_OS_MACOS
     photoCard_ = {};
+    photoPending_ = false;
+    photoTask_.cancel();
     zoomHintTimer_->stop();
     zoomPulse_.invalidate();
 #endif
@@ -289,17 +317,61 @@ QDialog *MainWindow::createSettingsDialog(QWidget *associations, QWidget *update
 bool MainWindow::openPath(const QString &path) {
     if (fileDialog_)
         fileDialog_->reject();
-    if(!catalog_.open(path)) { QMessageBox::warning(this,"无法打开",catalog_.error()); return false; }
-    ++loadGeneration_; decodePool_.clear(); loadedPath_.clear(); currentSize_={};
+    if (!catalog_.prepare(path)) {
+        QMessageBox::warning(this, "无法打开", catalog_.error());
+        return false;
+    }
+    ++catalogGeneration_;
+    catalogScan_.cancel();
+    catalogScanPending_ = true;
+    ++loadGeneration_; decodeTask_.cancel(); loadedPath_.clear(); currentSize_={};
     model_->setFiles(catalog_.files());
-    if(catalog_.current()>=0) list_->setCurrentIndex(model_->index(catalog_.current()));
     setWindowTitle(QString("%1 — 影见 PicSkim · 开发版").arg(QFileInfo(catalog_.directory()).fileName()));
-    setMode(QFileInfo(path).isDir()?0:1);
-    if(catalog_.files().isEmpty()) {canvas_->setMessage("这个文件夹里没有可显示的图片\n\n试试打开另一个文件夹");stack_->setCurrentWidget(canvas_);}
-    updateStatus();return true;
+    const bool folder = catalog_.files().isEmpty();
+    if (folder)
+        canvas_->setMessage("正在读取文件夹…");
+    setMode(folder ? 0 : 1);
+    return true;
+}
+void MainWindow::startCatalogScan() {
+    if (!catalogScanPending_)
+        return;
+    catalogScanPending_ = false;
+    const auto generation = catalogGeneration_;
+    auto *watcher = new QFutureWatcher<QStringList>(this);
+    connect(watcher, &QFutureWatcher<QStringList>::finished, this, [this, watcher, generation] {
+        watcher->deleteLater();
+        if (generation != catalogGeneration_ || watcher->isCanceled())
+            return;
+        catalog_.applyScan(watcher->result());
+        model_->setFiles(catalog_.files());
+        list_->setCurrentIndex(model_->index(catalog_.current()));
+        if (catalog_.files().isEmpty())
+            canvas_->setMessage("这个文件夹里没有可显示的图片\n\n试试打开另一个文件夹");
+        if (mode_ != 1)
+            setMode(mode_);
+        else if (!canvas_->hasImage() && canvas_->error().isEmpty())
+            setMode(1);
+        else
+            updateStatus();
+    });
+    catalogScan_ = QtConcurrent::run(&catalogPool_, [catalog = catalog_](QPromise<QStringList> &promise) {
+        const auto files = catalog.scan([&promise] { return promise.isCanceled(); });
+        if (!promise.isCanceled())
+            promise.addResult(files);
+    });
+    watcher->setFuture(catalogScan_);
 }
 void MainWindow::setMode(int mode) {
     if(mode<0 || mode>2) return;
+    if (mode != 1 && mode_ == 1) {
+        ++loadGeneration_;
+        decodeTask_.cancel();
+#ifdef Q_OS_MACOS
+        photoPending_ = false;
+        photoTask_.cancel();
+#endif
+    }
     mode_ = mode;
     if (modes_) {
         const QSignalBlocker blocker(modes_);
@@ -323,35 +395,38 @@ void MainWindow::setMode(int mode) {
         stack_->setCurrentWidget(list_); list_->doItemsLayout();
         if(catalog_.current()>=0) list_->scrollTo(model_->index(catalog_.current()));
     }
+    if (mode_ != 1)
+        startCatalogScan();
     updateStatus();
 }
 void MainWindow::showCurrent() {
     const QString path=catalog_.currentPath(); if(path.isEmpty()) return;
     if(path==loadedPath_ && canvas_->hasImage())return;
-    ++loadGeneration_; const int generation=loadGeneration_; decodePool_.clear(); currentSize_={};
+    ++loadGeneration_; const int generation=loadGeneration_; decodeTask_.cancel(); currentSize_={};
     canvas_->setMessage("正在读取图片…");
 #ifdef Q_OS_MACOS
     zoomHintTimer_->stop();
     zoomPulse_.invalidate();
+    photoCard_ = {};
+    photoPending_ = false;
+    photoTask_.cancel();
 #endif
     struct Result {
         QImage image;
         QString error;
-#ifdef Q_OS_MACOS
-        MacWindowChrome::PhotoCard photo;
-#endif
     };
     auto *watcher=new QFutureWatcher<Result>(this);
     connect(watcher,&QFutureWatcher<Result>::finished,this,[this,watcher,generation,path]{
         if(watcher->isCanceled()) { watcher->deleteLater(); return; }
-        auto result=watcher->result(); watcher->deleteLater(); if(generation!=loadGeneration_)return;
+        auto result=watcher->result(); watcher->deleteLater();
+        if (generation != loadGeneration_ || mode_ != 1)
+            return;
         if(result.image.isNull())canvas_->setMessage(result.error,true);
         else {
             currentSize_ = result.image.size();
             loadedPath_ = path;
             canvas_->setImage(result.image);
 #ifdef Q_OS_MACOS
-            photoCard_ = std::move(result.photo);
             placeImageWindow(currentSize_);
             if (QFileInfo(path).suffix().compare("gif", Qt::CaseInsensitive) == 0)
                 canvas_->playGif(path);
@@ -359,30 +434,54 @@ void MainWindow::showCurrent() {
             qCDebug(imageOpenLog) << "Displayed" << QFileInfo(path).suffix() << currentSize_;
         }
         updateStatus();
+        startCatalogScan();
     });
-    watcher->setFuture(QtConcurrent::run(&decodePool_, [path] {
+    const auto task = QtConcurrent::run(&decodePool_, [path] {
         Result result;
         result.image = readImage(path, &result.error);
-#ifdef Q_OS_MACOS
-        if (!result.image.isNull()) {
-            auto &photo = result.photo;
-            const QFileInfo file(path);
-            photo.filename = file.fileName();
-            photo.folderPath = file.absolutePath();
-            photo.thumbnail = result.image.scaled(144, 144, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            photo.metadata = readMacImageMetadata(path);
-            photo.file.append({"文件大小", QLocale().formattedDataSize(file.size())});
-            if (file.birthTime().isValid())
-                photo.file.append({"创建日期", file.birthTime().toLocalTime().toString("yyyy-MM-dd HH:mm")});
-            photo.file.append({"像素尺寸", QString("%1 × %2").arg(result.image.width()).arg(result.image.height())});
-            const auto profile = photo.metadata.profile.isEmpty() ? result.image.colorSpace().description() : photo.metadata.profile;
-            if (!profile.isEmpty())
-                photo.file.append({"色彩配置", profile});
-        }
-#endif
         return result;
-    }));
+    });
+    decodeTask_ = task;
+    watcher->setFuture(task);
 }
+#ifdef Q_OS_MACOS
+void MainWindow::loadPhotoCard() {
+    if (!canvas_->hasImage() || photoPending_ || !photoCard_.filename.isEmpty())
+        return;
+    photoPending_ = true;
+    const int generation = loadGeneration_;
+    auto *watcher = new QFutureWatcher<MacWindowChrome::PhotoCard>(this);
+    connect(watcher, &QFutureWatcher<MacWindowChrome::PhotoCard>::finished, this, [this, watcher, generation] {
+        watcher->deleteLater();
+        if (generation != loadGeneration_)
+            return;
+        photoPending_ = false;
+        if (!watcher->isCanceled()) {
+            photoCard_ = watcher->result();
+            updateWindowChrome();
+        }
+    });
+    const auto task = QtConcurrent::run(&photoPool_, [path = loadedPath_, image = canvas_->image()] {
+        MacWindowChrome::PhotoCard photo;
+        const QFileInfo file(path);
+        photo.filename = file.fileName();
+        photo.folderPath = file.absolutePath();
+        const QSize thumbnailSize = image.size().scaled(144,144,Qt::KeepAspectRatio).expandedTo(QSize(1,1));
+        photo.thumbnail = image.scaled(thumbnailSize, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        photo.metadata = readMacImageMetadata(path);
+        photo.file.append({"文件大小", QLocale().formattedDataSize(file.size())});
+        if (file.birthTime().isValid())
+            photo.file.append({"创建日期", file.birthTime().toLocalTime().toString("yyyy-MM-dd HH:mm")});
+        photo.file.append({"像素尺寸", QString("%1 × %2").arg(image.width()).arg(image.height())});
+        const auto profile = photo.metadata.profile.isEmpty() ? image.colorSpace().description() : photo.metadata.profile;
+        if (!profile.isEmpty())
+            photo.file.append({"色彩配置", profile});
+        return photo;
+    });
+    photoTask_ = task;
+    watcher->setFuture(task);
+}
+#endif
 void MainWindow::step(int delta) {catalog_.step(delta);if(catalog_.current()<0)return;list_->setCurrentIndex(model_->index(catalog_.current()));if(mode_==1)showCurrent();else list_->scrollTo(model_->index(catalog_.current()));updateStatus();}
 void MainWindow::updateStatus() {
     const bool has=catalog_.current()>=0;
@@ -399,6 +498,7 @@ void MainWindow::updateStatus() {
 #ifdef Q_OS_MACOS
     statusText_ = text;
     folderAction_->setEnabled(has);
+    scheduleWindowChrome();
 #else
     status_->setText(text);
 #endif
@@ -414,13 +514,36 @@ void MainWindow::showStatusMessage(const QString &message, int timeout) {
 }
 
 #ifdef Q_OS_MACOS
+bool MainWindow::event(QEvent *event) {
+    switch (event->type()) {
+    case QEvent::Move:
+    case QEvent::Resize:
+    case QEvent::WindowStateChange:
+    case QEvent::WindowActivate:
+    case QEvent::WindowDeactivate:
+        scheduleWindowChrome();
+        break;
+    default:
+        break;
+    }
+    return QMainWindow::event(event);
+}
+
+void MainWindow::scheduleWindowChrome() {
+    if (chromeTimer_ && isVisible() && !chromeTimer_->isActive())
+        chromeTimer_->start();
+}
+
 void MainWindow::showEvent(QShowEvent *event) {
     QMainWindow::showEvent(event);
     MacWindowChrome::showBackdrop(*this);
+    MacWindowChrome::trackPointer(*this, [window = QPointer<MainWindow>(this)] {
+        if (window)
+            window->scheduleWindowChrome();
+    });
     if (!isMaximized() && !isFullScreen() && screen())
         move(screen()->availableGeometry().center() - QPoint(frameGeometry().width() / 2, frameGeometry().height() / 2));
-    updateWindowChrome();
-    chromeTimer_->start();
+    scheduleWindowChrome();
 }
 
 void MainWindow::hideEvent(QHideEvent *event) {
@@ -466,7 +589,8 @@ void MainWindow::updateWindowChrome() {
     }
     if (mode_ == 1 && canvas_->hasImage()) {
         if (infoHeld_) {
-            overlays.photo = &photoCard_;
+            if (!photoCard_.filename.isEmpty())
+                overlays.photo = &photoCard_;
         } else if (zoomHintTimer_->isActive()) {
             constexpr int width = 106;
             constexpr int height = 42;
@@ -505,7 +629,7 @@ bool MainWindow::handleFileDrag(QDropEvent *event) {
     if (event->possibleActions().testFlag(Qt::CopyAction)) {
         for (const auto &url : event->mimeData()->urls()) {
             const QString path = url.toLocalFile();
-            if (path.isEmpty())
+            if (path.isEmpty() || !Catalog::canOpen(path))
                 continue;
             // Opening an image never moves the source file.
             event->setDropAction(Qt::CopyAction);
@@ -521,6 +645,13 @@ bool MainWindow::handleFileDrag(QDropEvent *event) {
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
     switch (event->type()) {
+#ifdef Q_OS_MACOS
+    case QEvent::Enter:
+    case QEvent::Leave:
+    case QEvent::MouseMove:
+        scheduleWindowChrome();
+        break;
+#endif
     case QEvent::DragEnter:
     case QEvent::DragMove:
     case QEvent::Drop:

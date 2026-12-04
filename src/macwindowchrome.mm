@@ -67,9 +67,33 @@
 @implementation PicSkimGlassChrome
 @end
 
+@interface PicSkimPointerTracker : NSObject {
+@public
+    std::function<void()> changed;
+}
+@property id monitor;
+@end
+
+@implementation PicSkimPointerTracker
+- (void)dealloc {
+    if (_monitor)
+        [NSEvent removeMonitor:_monitor];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    Q_UNUSED(event);
+    changed();
+}
+- (void)mouseExited:(NSEvent *)event {
+    Q_UNUSED(event);
+    changed();
+}
+@end
+
 namespace {
 char chromeKey;
 char backdropKey;
+char pointerTrackerKey;
 
 NSView *nativeView(QWidget &widget) {
     if (QGuiApplication::platformName() != "cocoa" || !widget.windowHandle())
@@ -221,6 +245,28 @@ void MacWindowChrome::showBackdrop(QWidget &widget) {
     }
     window.opaque = NO;
     window.backgroundColor = NSColor.clearColor;
+}
+
+void MacWindowChrome::trackPointer(QWidget &widget, std::function<void()> changed) {
+    NSView *host = nativeView(widget);
+    host.window.acceptsMouseMovedEvents = YES;
+    if (!host || objc_getAssociatedObject(host, &pointerTrackerKey))
+        return;
+    auto *tracker = [[PicSkimPointerTracker alloc] init];
+    tracker->changed = std::move(changed);
+    const NSTrackingAreaOptions options = NSTrackingMouseEnteredAndExited
+        | NSTrackingActiveAlways | NSTrackingInVisibleRect | NSTrackingEnabledDuringMouseDrag;
+    auto *area = [[NSTrackingArea alloc] initWithRect:NSZeroRect options:options owner:tracker userInfo:nil];
+    [host addTrackingArea:area];
+    __weak NSView *trackedView = host;
+    __weak PicSkimPointerTracker *weakTracker = tracker;
+    tracker.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved handler:^NSEvent *(NSEvent *event) {
+        PicSkimPointerTracker *target = weakTracker;
+        if (target && event.window && event.window == trackedView.window)
+            target->changed();
+        return event;
+    }];
+    objc_setAssociatedObject(host, &pointerTrackerKey, tracker, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 int MacWindowChrome::titleBarHeight(QWidget &widget) {
