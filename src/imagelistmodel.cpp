@@ -48,15 +48,32 @@ QSize ImageDelegate::sizeHint(const QStyleOptionViewItem &option, const QModelIn
 void ImageDelegate::paint(QPainter *p,const QStyleOptionViewItem &opt,const QModelIndex &index) const {
     p->save(); p->setRenderHint(QPainter::SmoothPixmapTransform);
     QRect area=opt.rect.adjusted(6,6,-6,-6);
-    p->fillRect(area,opt.state & QStyle::State_Selected ? QColor("#34485e") : QColor("#22262c"));
+    const bool selected = opt.state & QStyle::State_Selected;
+#ifdef Q_OS_MACOS
+    QColor surface = opt.palette.color(selected ? QPalette::Highlight : QPalette::Base);
+    surface.setAlphaF(selected ? 0.88 : 0.55);
+    const QColor text = opt.palette.color(selected ? QPalette::HighlightedText : QPalette::Text);
+    p->setRenderHint(QPainter::Antialiasing);
+    p->setPen(Qt::NoPen);
+    p->setBrush(surface);
+    p->drawRoundedRect(area, 10, 10);
+#else
+    p->fillRect(area,selected ? QColor("#34485e") : QColor("#22262c"));
+    const QColor text("#d0d5dd");
+#endif
     QRect frame=area.adjusted(10,10,-10,-30);
     if(const auto *img=model_->image(index.row())) {
         QSize size=img->size().scaled(frame.size(),Qt::KeepAspectRatio);
         QRect target(QPoint(0,0),size); target.moveCenter(frame.center()); p->drawImage(target,*img);
     } else {
-        p->setPen(QColor("#939da9")); p->drawText(frame,Qt::AlignCenter,model_->failed(index.row()) ? "无法读取图片" : "正在读取…"); model_->request(index.row());
+#ifdef Q_OS_MACOS
+        p->setPen(text);
+#else
+        p->setPen(QColor("#939da9"));
+#endif
+        p->drawText(frame,Qt::AlignCenter,model_->failed(index.row()) ? "无法读取图片" : "正在读取…"); model_->request(index.row());
     }
-    p->setPen(QColor("#d0d5dd"));
+    p->setPen(text);
     p->drawText(area.adjusted(10,area.height()-27,-10,-4),Qt::AlignCenter,p->fontMetrics().elidedText(index.data().toString(),Qt::ElideMiddle,area.width()-20));
     p->restore();
 }

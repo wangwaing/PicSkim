@@ -8,6 +8,23 @@
 #ifdef Q_OS_MACOS
 #include "macwindowchrome.h"
 #include "macimageio.h"
+
+namespace {
+class GlassSettingsDialog final : public QDialog {
+public:
+    explicit GlassSettingsDialog(QWidget *parent) : QDialog(parent) {
+        setWindowFlag(Qt::ExpandedClientAreaHint);
+        setWindowFlag(Qt::NoTitleBarBackgroundHint);
+        setAttribute(Qt::WA_TranslucentBackground);
+    }
+
+protected:
+    void showEvent(QShowEvent *event) override {
+        QDialog::showEvent(event);
+        MacWindowChrome::showBackdrop(*this);
+    }
+};
+}
 #endif
 Q_LOGGING_CATEGORY(imageOpenLog, "picskim.imageopen", QtWarningMsg)
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
@@ -18,6 +35,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setWindowFlag(Qt::NoTitleBarBackgroundHint);
 #endif
     setAttribute(Qt::WA_ContentsMarginsRespectsSafeArea, false);
+    setAttribute(Qt::WA_TranslucentBackground);
     QToolBar *bar = nullptr;
 #else
     auto *bar=addToolBar("浏览"); bar->setMovable(false); bar->setIconSize({20,20});
@@ -79,7 +97,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     model_=new ImageListModel(this); list_=new QListView; list_->setModel(model_); list_->setUniformItemSizes(false);
     list_->setSpacing(4); list_->setResizeMode(QListView::Adjust); list_->setSelectionMode(QAbstractItemView::SingleSelection);
     list_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel); list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+#ifdef Q_OS_MACOS
+    list_->setStyleSheet("QListView {background:transparent; border:0; padding:8px;}");
+    list_->viewport()->setAutoFillBackground(false);
+#else
     list_->setStyleSheet("QListView {background:#17191d; border:0; padding:8px;}");
+#endif
     delegate_=new ImageDelegate(model_,list_); list_->setItemDelegate(delegate_); stack_->addWidget(list_);
     canvas_=new ImageCanvas; stack_->addWidget(canvas_);
     list_->viewport()->installEventFilter(this);
@@ -208,13 +231,18 @@ QMenu *MainWindow::addSettingsMenus(std::function<QDialog *()> makeDialog) {
     return help;
 }
 QDialog *MainWindow::createSettingsDialog(QWidget *associations, QWidget *updates) {
+#ifdef Q_OS_MACOS
+    auto *dialog = new GlassSettingsDialog(this);
+#else
     auto *dialog = new QDialog(this);
+#endif
     dialog->setWindowTitle("影见 PicSkim 设置");
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->resize(500, 310);
     auto *layout = new QVBoxLayout(dialog);
     auto *tabs = new QTabWidget(dialog);
 #ifdef Q_OS_MACOS
+    tabs->setStyleSheet("QTabWidget::pane { background: transparent; border: 0; }");
     auto *general = new QWidget(tabs);
     auto *generalLayout = new QVBoxLayout(general);
     auto *keepRunning = new QCheckBox("关闭窗口后在 Dock 保持运行", general);
@@ -388,6 +416,7 @@ void MainWindow::showStatusMessage(const QString &message, int timeout) {
 #ifdef Q_OS_MACOS
 void MainWindow::showEvent(QShowEvent *event) {
     QMainWindow::showEvent(event);
+    MacWindowChrome::showBackdrop(*this);
     if (!isMaximized() && !isFullScreen() && screen())
         move(screen()->availableGeometry().center() - QPoint(frameGeometry().width() / 2, frameGeometry().height() / 2));
     updateWindowChrome();

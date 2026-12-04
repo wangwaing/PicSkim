@@ -31,6 +31,7 @@ struct Commands {
     QAction *folder;
 };
 
+void showBackdrop(QWidget &widget);
 int titleBarHeight(QWidget &widget);
 void update(QWidget &widget, const Overlays &overlays, const Commands &commands);
 void scrollInfo(QWidget &widget, int distance);

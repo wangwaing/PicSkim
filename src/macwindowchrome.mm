@@ -40,16 +40,24 @@
 }
 @end
 
+@interface PicSkimZoomLabel : NSTextField
+@end
+
+@implementation PicSkimZoomLabel
+- (NSView *)hitTest:(NSPoint)point {
+    Q_UNUSED(point);
+    return nil;
+}
+@end
+
 @interface PicSkimGlassChrome : NSObject
 @property PicSkimGlass *title;
 @property PicSkimGlass *status;
-@property PicSkimGlass *pin;
-@property PicSkimGlass *previous;
-@property PicSkimGlass *next;
-@property PicSkimGlass *zoom;
 @property NSTextField *statusLabel;
 @property PicSkimGlassButton *folderButton;
 @property PicSkimGlassButton *pinButton;
+@property PicSkimGlassButton *previous;
+@property PicSkimGlassButton *next;
 @property NSTextField *zoomLabel;
 @property NSPanel *infoPanel;
 @property BOOL zoomEmphasized;
@@ -61,6 +69,7 @@
 
 namespace {
 char chromeKey;
+char backdropKey;
 
 NSView *nativeView(QWidget &widget) {
     if (QGuiApplication::platformName() != "cocoa" || !widget.windowHandle())
@@ -92,6 +101,39 @@ PicSkimGlassButton *button(QAction *action, NSString *symbol, NSString *label) {
     return control;
 }
 
+void addGlyph(NSView *host, NSView *view, NSString *identifier, CGFloat opacity) {
+    view.identifier = identifier;
+    view.alphaValue = opacity;
+    view.hidden = YES;
+    view.wantsLayer = YES;
+    auto *shadow = [[NSShadow alloc] init];
+    shadow.shadowBlurRadius = 3;
+    shadow.shadowOffset = NSMakeSize(0, -1);
+    shadow.shadowColor = [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+        const bool dark = [[appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]]
+            isEqualToString:NSAppearanceNameDarkAqua];
+        return [NSColor colorWithWhite:dark ? 0 : 1 alpha:0.85];
+    }];
+    view.shadow = shadow;
+    [host addSubview:view positioned:NSWindowAbove relativeTo:nil];
+}
+
+void setGlyphSymbol(NSButton *control, NSString *symbol, NSString *label) {
+    auto *config = [NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightSemibold];
+    control.image = [[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label]
+        imageWithSymbolConfiguration:config];
+    control.contentTintColor = NSColor.labelColor;
+    control.accessibilityLabel = label;
+    control.toolTip = label;
+}
+
+PicSkimGlassButton *glyphButton(NSView *host, QAction *action, NSString *identifier, NSString *symbol, NSString *label) {
+    auto *control = button(action, nil, label);
+    setGlyphSymbol(control, symbol, label);
+    addGlyph(host, control, identifier, 0.83);
+    return control;
+}
+
 PicSkimGlassChrome *makeChrome(NSView *host, const MacWindowChrome::Commands &commands) {
     auto *chrome = [[PicSkimGlassChrome alloc] init];
     chrome.title = glass(host, @"picskim.glass.title", 13, [[NSView alloc] initWithFrame:NSZeroRect]);
@@ -105,34 +147,33 @@ PicSkimGlassChrome *makeChrome(NSView *host, const MacWindowChrome::Commands &co
     [statusContent addSubview:chrome.folderButton];
     chrome.status = glass(host, @"picskim.glass.status", 13, statusContent, true);
 
-    chrome.pinButton = button(commands.pin, @"pin", @"置顶");
-    chrome.pin = glass(host, @"picskim.glass.pin", 17, chrome.pinButton, true);
-    chrome.previous = glass(host, @"picskim.glass.previous", 18, button(commands.previous, @"chevron.left", @"上一张"), true);
-    chrome.next = glass(host, @"picskim.glass.next", 18, button(commands.next, @"chevron.right", @"下一张"), true);
+    chrome.pinButton = glyphButton(host, commands.pin, @"picskim.glyph.pin", @"pin", @"置顶");
+    chrome.previous = glyphButton(host, commands.previous, @"picskim.glyph.previous", @"chevron.left", @"上一张");
+    chrome.next = glyphButton(host, commands.next, @"picskim.glyph.next", @"chevron.right", @"下一张");
 
-    auto *zoomContent = [[NSView alloc] initWithFrame:NSZeroRect];
-    chrome.zoomLabel = [NSTextField labelWithString:@""];
+    chrome.zoomLabel = [PicSkimZoomLabel labelWithString:@""];
     chrome.zoomLabel.alignment = NSTextAlignmentCenter;
+    chrome.zoomLabel.textColor = NSColor.labelColor;
     chrome.zoomLabel.font = [NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightSemibold];
-    [zoomContent addSubview:chrome.zoomLabel];
-    chrome.zoom = glass(host, @"picskim.glass.zoom", 20, zoomContent);
+    addGlyph(host, chrome.zoomLabel, @"picskim.glyph.zoom", 0.86);
     return chrome;
 }
 
-void position(NSView *host, PicSkimGlass *glassView, const QRect &rect) {
+void position(NSView *host, NSView *view, const QRect &rect) {
     if (rect.isEmpty()) {
-        if (!glassView.hidden)
-            glassView.hidden = YES;
+        if (!view.hidden)
+            view.hidden = YES;
         return;
     }
     const CGFloat y = host.isFlipped ? rect.y() : NSHeight(host.bounds) - rect.y() - rect.height();
     const NSRect frame = NSMakeRect(rect.x(), y, rect.width(), rect.height());
-    if (!NSEqualRects(glassView.frame, frame)) {
-        glassView.frame = frame;
-        glassView.contentView.frame = glassView.bounds;
+    if (!NSEqualRects(view.frame, frame)) {
+        view.frame = frame;
+        if ([view isKindOfClass:PicSkimGlass.class])
+            ((PicSkimGlass *)view).contentView.frame = view.bounds;
     }
-    if (glassView.hidden)
-        glassView.hidden = NO;
+    if (view.hidden)
+        view.hidden = NO;
 }
 
 void updateNativeTitle(NSWindow *window, bool titleVisible, bool onTop) {
@@ -159,6 +200,29 @@ void updateNativeTitle(NSWindow *window, bool titleVisible, bool onTop) {
 }
 }
 
+void MacWindowChrome::showBackdrop(QWidget &widget) {
+    NSView *host = nativeView(widget);
+    NSWindow *window = host.window;
+    NSView *parent = host.superview;
+    if (!window || !parent)
+        return;
+    PicSkimGlass *backdrop = objc_getAssociatedObject(host, &backdropKey);
+    if (!backdrop) {
+        backdrop = [[PicSkimGlass alloc] initWithFrame:host.frame];
+        backdrop.identifier = @"picskim.glass.window";
+        backdrop.cornerRadius = 0;
+        backdrop.effectIsInteractive = NO;
+        backdrop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        objc_setAssociatedObject(host, &backdropKey, backdrop, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (backdrop.superview != parent) {
+        backdrop.frame = host.frame;
+        [parent addSubview:backdrop positioned:NSWindowBelow relativeTo:host];
+    }
+    window.opaque = NO;
+    window.backgroundColor = NSColor.clearColor;
+}
+
 int MacWindowChrome::titleBarHeight(QWidget &widget) {
     constexpr int minimum = 30;
     NSWindow *window = nativeView(widget).window;
@@ -180,11 +244,11 @@ void MacWindowChrome::update(QWidget &widget, const Overlays &overlays, const Co
 
     position(host, chrome.title, overlays.title);
     position(host, chrome.status, overlays.status);
-    position(host, chrome.pin, overlays.pin);
+    position(host, chrome.pinButton, overlays.pin);
     position(host, chrome.previous, overlays.previous);
     position(host, chrome.next, overlays.next);
-    position(host, chrome.zoom, overlays.zoom);
-    if (!overlays.zoom.isEmpty()) {
+    QRect zoom = overlays.zoom;
+    if (!zoom.isEmpty()) {
         NSString *text = overlays.zoomText.toNSString();
         if (![chrome.zoomLabel.stringValue isEqualToString:text])
             chrome.zoomLabel.stringValue = text;
@@ -193,19 +257,18 @@ void MacWindowChrome::update(QWidget &widget, const Overlays &overlays, const Co
             chrome.zoomEmphasized = emphasize;
             chrome.zoomLabel.font = [NSFont monospacedDigitSystemFontOfSize:emphasize ? 25 : 16 weight:NSFontWeightSemibold];
         }
-        const CGFloat height = emphasize ? 33 : 24;
-        chrome.zoomLabel.frame = NSMakeRect(2, (overlays.zoom.height() - height) / 2, overlays.zoom.width() - 4, height);
+        const int height = emphasize ? 33 : 24;
+        zoom = QRect(zoom.x() + 2, zoom.y() + (zoom.height() - height) / 2, zoom.width() - 4, height);
     }
+    position(host, chrome.zoomLabel, zoom);
 
     if (pinned != chrome.pinned) {
         chrome.pinned = pinned;
         NSString *label = pinned ? @"取消置顶" : @"置顶";
-        chrome.pinButton.image = [NSImage imageWithSystemSymbolName:pinned ? @"pin.fill" : @"pin" accessibilityDescription:label];
-        chrome.pinButton.accessibilityLabel = label;
-        chrome.pinButton.toolTip = label;
+        setGlyphSymbol(chrome.pinButton, pinned ? @"pin.fill" : @"pin", label);
     }
-    static_cast<NSButton *>(chrome.previous.contentView).enabled = commands.previous->isEnabled();
-    static_cast<NSButton *>(chrome.next.contentView).enabled = commands.next->isEnabled();
+    chrome.previous.enabled = commands.previous->isEnabled();
+    chrome.next.enabled = commands.next->isEnabled();
 
     if (!overlays.status.isEmpty()) {
         NSString *status = overlays.statusText.toNSString();

@@ -10,9 +10,10 @@
 ImageCanvas::ImageCanvas(QWidget *parent) : QGraphicsView(parent) {
     setScene(new QGraphicsScene(this)); item_ = scene()->addPixmap(QPixmap());
     item_->setTransformationMode(Qt::SmoothTransformation);
-    setBackgroundBrush(QColor("#17191d")); setFrameShape(QFrame::NoFrame);
+    setFrameShape(QFrame::NoFrame);
     setTransformationAnchor(AnchorUnderMouse);
 #ifdef Q_OS_MACOS
+    viewport()->setAutoFillBackground(false);
     viewport()->setCursor(Qt::ArrowCursor);
     longPress_.setSingleShot(true);
     longPress_.setInterval(450);
@@ -21,11 +22,16 @@ ImageCanvas::ImageCanvas(QWidget *parent) : QGraphicsView(parent) {
         emit infoRequested(true);
     });
 #else
+    setBackgroundBrush(QColor("#17191d"));
     setDragMode(ScrollHandDrag);
 #endif
     setRenderHint(QPainter::SmoothPixmapTransform); setFocusPolicy(Qt::StrongFocus);
     message_ = new QLabel(viewport()); message_->setAlignment(Qt::AlignCenter); message_->setWordWrap(true);
+#ifdef Q_OS_MACOS
+    message_->setStyleSheet("font-size: 17px; background: transparent; padding: 30px;");
+#else
     message_->setStyleSheet("color: #bbc0ca; font-size: 17px; background: transparent; padding: 30px;");
+#endif
     message_->setAttribute(Qt::WA_TransparentForMouseEvents);
     movie_ = new QMovie(this);
     connect(movie_, &QMovie::frameChanged, this, [this] {
