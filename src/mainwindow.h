@@ -20,6 +20,8 @@ class QDropEvent;
 class QStatusBar;
 class QTimer;
 #ifdef Q_OS_MACOS
+#include "macwindowchrome.h"
+#include <QElapsedTimer>
 inline constexpr auto keepRunningInDockSetting = "mac/keepRunningInDock";
 #endif
 class MainWindow : public QMainWindow {
@@ -57,9 +59,12 @@ private:
     std::array<QAction *, 3> modeActions_{};
     QTimer *chromeTimer_;
     QTimer *statusTimer_;
+    QTimer *zoomHintTimer_;
     QAction *pinAction_;
     QAction *folderAction_;
-    QString statusText_, transientStatus_, metadata_;
+    QString statusText_, transientStatus_, zoomText_;
+    QElapsedTimer zoomPulse_;
+    MacWindowChrome::PhotoCard photoCard_;
     bool infoHeld_ = false;
 #endif
     Catalog catalog_;

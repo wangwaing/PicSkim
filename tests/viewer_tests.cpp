@@ -19,6 +19,7 @@
 #include <QToolBar>
 #include <QMenuBar>
 #include <QMenu>
+#include <QScreen>
 #include <algorithm>
 #include "imagelistmodel.h"
 #include "catalog.h"
@@ -28,6 +29,59 @@ class ViewerTests : public QObject {
     Q_OBJECT
 private slots:
 #ifdef Q_OS_MACOS
+    void wheelPausesAtTenPointStepsAndContinues() {
+        ImageCanvas canvas;
+        canvas.resize(410, 310);
+        QImage image(240, 180, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        canvas.setImage(image);
+        canvas.show();
+        auto *viewport = canvas.viewport();
+        const auto center = viewport->rect().center();
+        auto scroll = [&](int angle) {
+            QWheelEvent wheel(center, viewport->mapToGlobal(center), {}, {0, angle}, Qt::NoButton, Qt::NoModifier,
+                              Qt::NoScrollPhase, false);
+            QApplication::sendEvent(viewport, &wheel);
+        };
+        QSignalSpy feedback(&canvas, &ImageCanvas::wheelZoomed);
+        scroll(120);
+        QCOMPARE(qRound(canvas.zoom() * 100), 110);
+        QCOMPARE(feedback.size(), 1);
+        QVERIFY(feedback.first().at(1).toBool());
+        scroll(12);
+        QCOMPARE(qRound(canvas.zoom() * 100), 110);
+        QTest::qWait(145);
+        scroll(12);
+        QVERIFY(canvas.zoom() > 1.1 && canvas.zoom() < 1.2);
+        QVERIFY(!feedback.last().at(1).toBool());
+        scroll(-60);
+        QCOMPARE(qRound(canvas.zoom() * 100), 110);
+        QVERIFY(feedback.last().at(1).toBool());
+    }
+
+    void oversizedImageFitsWithoutMaximizing() {
+        MainWindow window;
+        window.show();
+        const auto available = window.screen()->availableGeometry();
+        QTemporaryDir fixture;
+        QVERIFY(fixture.isValid());
+        const QSize pixels(available.width() + 240, available.height() + 80);
+        QImage image(pixels, QImage::Format_RGB32);
+        image.fill(Qt::green);
+        const QString path = fixture.filePath("large.png");
+        QVERIFY(image.save(path));
+        QVERIFY(window.openPath(path));
+        QTRY_VERIFY(window.canvas()->hasImage());
+        QVERIFY(!window.isMaximized());
+        QVERIFY(!window.isFullScreen());
+        const auto viewport = window.canvas()->viewport()->size();
+        QVERIFY(window.canvas()->zoom() < 1);
+        QVERIFY(window.canvas()->zoom() * pixels.width() <= viewport.width());
+        QVERIFY(window.canvas()->zoom() * pixels.height() <= viewport.height());
+        QVERIFY(window.width() <= available.width());
+        QVERIFY(window.height() <= available.height());
+    }
+
     void longPressAndWheelAreIndependentOfWindowDrag() {
         ImageCanvas canvas;
         canvas.resize(320, 240);

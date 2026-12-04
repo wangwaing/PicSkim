@@ -37,6 +37,8 @@ ImageCanvas::ImageCanvas(QWidget *parent) : QGraphicsView(parent) {
 void ImageCanvas::setMessage(const QString &text, bool isError) {
 #ifdef Q_OS_MACOS
     longPress_.stop();
+    zoomStop_.invalidate();
+    pendingWheelMovement_ = 0;
     if (infoHeld_) {
         infoHeld_ = false;
         emit infoRequested(false);
@@ -113,7 +115,7 @@ void ImageCanvas::wheelEvent(QWheelEvent *event) {
         if (infoHeld_)
             emit infoScrolled(pixels ? pixels : angle / 3);
         else if (pixels || angle)
-            zoomBy(std::exp(qBound(-2.0, pixels ? pixels * 0.0025 : angle * std::log(1.2) / 120.0, 2.0)));
+            applyWheelZoom(pixels ? pixels * 0.0025 : angle * std::log(1.2) / 120.0);
         event->accept();
         return;
     }
@@ -127,6 +129,32 @@ bool ImageCanvas::imageContains(const QPoint &point) const {
 }
 
 #ifdef Q_OS_MACOS
+void ImageCanvas::applyWheelZoom(double movement) {
+    const int direction = movement > 0 ? 1 : -1;
+    if (zoomStop_.isValid()) {
+        if (direction == zoomDirection_) {
+            pendingWheelMovement_ += movement;
+            if (zoomStop_.elapsed() < 125 && std::abs(pendingWheelMovement_) < .14)
+                return;
+            movement = pendingWheelMovement_;
+        }
+        zoomStop_.invalidate();
+        pendingWheelMovement_ = 0;
+    }
+
+    const double current = zoom();
+    const double target = qBound(0.02, current * std::exp(qBound(-2.0, movement, 2.0)), 16.0);
+    const double tick = direction > 0 ? (std::floor(current * 10 + .000001) + 1) / 10
+                                      : (std::ceil(current * 10 - .000001) - 1) / 10;
+    const bool snapped = direction > 0 ? target >= tick : target <= tick;
+    zoomBy((snapped ? tick : target) / current);
+    if (snapped) {
+        zoomDirection_ = direction;
+        zoomStop_.start();
+    }
+    emit wheelZoomed(zoom(), snapped);
+}
+
 void ImageCanvas::mousePressEvent(QMouseEvent *event) {
     if (hasImage() && event->button() == Qt::MiddleButton) {
         event->accept();

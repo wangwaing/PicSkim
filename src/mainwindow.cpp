@@ -2,6 +2,7 @@
 #include "imagecanvas.h"
 #include "imagelistmodel.h"
 #include <QLoggingCategory>
+#include <QColorSpace>
 #include <QtWidgets>
 #include <QtConcurrent>
 #ifdef Q_OS_MACOS
@@ -98,6 +99,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
         transientStatus_.clear();
         updateWindowChrome();
     });
+    zoomHintTimer_ = new QTimer(this);
+    zoomHintTimer_->setSingleShot(true);
+    connect(zoomHintTimer_, &QTimer::timeout, this, &MainWindow::updateWindowChrome);
     chromeTimer_ = new QTimer(this);
     chromeTimer_->setInterval(40);
     connect(chromeTimer_, &QTimer::timeout, this, &MainWindow::updateWindowChrome);
@@ -107,6 +111,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     });
     connect(canvas_, &ImageCanvas::infoScrolled, this, [this](int distance) {
         MacWindowChrome::scrollInfo(*this, distance);
+    });
+    connect(canvas_, &ImageCanvas::wheelZoomed, this, [this](double scale, bool snapped) {
+        zoomText_ = QString("%1%").arg(qRound(scale * 100));
+        if (snapped)
+            zoomPulse_.restart();
+        zoomHintTimer_->start(720);
+        updateWindowChrome();
     });
 #else
     statusStrip_ = statusBar();
@@ -166,7 +177,9 @@ void MainWindow::clearImage() {
     loadedPath_.clear();
     currentSize_ = {};
 #ifdef Q_OS_MACOS
-    metadata_.clear();
+    photoCard_ = {};
+    zoomHintTimer_->stop();
+    zoomPulse_.invalidate();
 #endif
     setWindowTitle("影见 PicSkim · 开发版");
     canvas_->showPlaceholder();
@@ -289,22 +302,28 @@ void MainWindow::showCurrent() {
     if(path==loadedPath_ && canvas_->hasImage())return;
     ++loadGeneration_; const int generation=loadGeneration_; decodePool_.clear(); currentSize_={};
     canvas_->setMessage("正在读取图片…");
+#ifdef Q_OS_MACOS
+    zoomHintTimer_->stop();
+    zoomPulse_.invalidate();
+#endif
     struct Result {
         QImage image;
         QString error;
-        QString metadata;
+#ifdef Q_OS_MACOS
+        MacWindowChrome::PhotoCard photo;
+#endif
     };
     auto *watcher=new QFutureWatcher<Result>(this);
     connect(watcher,&QFutureWatcher<Result>::finished,this,[this,watcher,generation,path]{
         if(watcher->isCanceled()) { watcher->deleteLater(); return; }
-        const auto result=watcher->result(); watcher->deleteLater(); if(generation!=loadGeneration_)return;
+        auto result=watcher->result(); watcher->deleteLater(); if(generation!=loadGeneration_)return;
         if(result.image.isNull())canvas_->setMessage(result.error,true);
         else {
             currentSize_ = result.image.size();
             loadedPath_ = path;
             canvas_->setImage(result.image);
 #ifdef Q_OS_MACOS
-            metadata_ = result.metadata;
+            photoCard_ = std::move(result.photo);
             placeImageWindow(currentSize_);
             if (QFileInfo(path).suffix().compare("gif", Qt::CaseInsensitive) == 0)
                 canvas_->playGif(path);
@@ -317,8 +336,21 @@ void MainWindow::showCurrent() {
         Result result;
         result.image = readImage(path, &result.error);
 #ifdef Q_OS_MACOS
-        if (!result.image.isNull())
-            result.metadata = readMacImageMetadata(path);
+        if (!result.image.isNull()) {
+            auto &photo = result.photo;
+            const QFileInfo file(path);
+            photo.filename = file.fileName();
+            photo.folderPath = file.absolutePath();
+            photo.thumbnail = result.image.scaled(144, 144, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            photo.metadata = readMacImageMetadata(path);
+            photo.file.append({"文件大小", QLocale().formattedDataSize(file.size())});
+            if (file.birthTime().isValid())
+                photo.file.append({"创建日期", file.birthTime().toLocalTime().toString("yyyy-MM-dd HH:mm")});
+            photo.file.append({"像素尺寸", QString("%1 × %2").arg(result.image.width()).arg(result.image.height())});
+            const auto profile = photo.metadata.profile.isEmpty() ? result.image.colorSpace().description() : photo.metadata.profile;
+            if (!profile.isEmpty())
+                photo.file.append({"色彩配置", profile});
+        }
 #endif
         return result;
     }));
@@ -364,6 +396,7 @@ void MainWindow::showEvent(QShowEvent *event) {
 
 void MainWindow::hideEvent(QHideEvent *event) {
     chromeTimer_->stop();
+    MacWindowChrome::hideInfo(*this);
     QMainWindow::hideEvent(event);
 }
 
@@ -402,34 +435,41 @@ void MainWindow::updateWindowChrome() {
         if (cursor.x() >= area.width() - arrowSize - 14)
             overlays.next = QRect(area.width() - arrowSize - 7, (area.height() - arrowSize) / 2, arrowSize, arrowSize).translated(origin);
     }
-    if (infoHeld_ && mode_ == 1 && canvas_->hasImage()) {
-        const QSize size(qMin(area.width() - 18, 550), qMin(area.height() - 18, 430));
-        QRect panel(QPoint(), size);
-        panel.moveCenter(area.center());
-        overlays.info = panel.translated(origin);
-        overlays.infoText = QFileInfo(loadedPath_).fileName() + "\n\n" +
-            (metadata_.isEmpty() ? QString("这张图片没有可读取的 EXIF 或 GPS 信息。") : metadata_);
+    if (mode_ == 1 && canvas_->hasImage()) {
+        if (infoHeld_) {
+            overlays.photo = &photoCard_;
+        } else if (zoomHintTimer_->isActive()) {
+            constexpr int width = 106;
+            constexpr int height = 42;
+            const int bottom = overlays.status.isEmpty() ? 6 : statusHeight + 8;
+            overlays.zoom = QRect((area.width() - width) / 2, area.height() - height - bottom, width, height).translated(origin);
+            overlays.zoomText = zoomText_;
+            overlays.zoomEmphasized = zoomPulse_.isValid() && zoomPulse_.elapsed() < 170;
+        }
     }
     MacWindowChrome::update(*this, overlays, {pinAction_, previous_, next_, folderAction_});
 }
 
 void MainWindow::placeImageWindow(const QSize &imageSize) {
-    if (!screen() || isFullScreen())
+    if (!screen())
         return;
-    const QRect available = screen()->availableGeometry();
-    const QSize frameExtra = frameGeometry().size() - size();
-    const QSize target = imageSize.expandedTo(QSize(215, 150));
-    const QSize outer = target + frameExtra;
-    if (outer.width() > available.width() || outer.height() > available.height()) {
-        showMaximized();
+    if (isFullScreen()) {
         canvas_->fit();
         return;
     }
     if (isMaximized())
         showNormal();
-    resize(target);
+    const QRect available = screen()->availableGeometry();
+    const QSize frameExtra = frameGeometry().size() - size();
+    const QSize screenArea = (available.size() - frameExtra).expandedTo(QSize(1, 1));
+    const bool oversized = imageSize.width() > screenArea.width() || imageSize.height() > screenArea.height();
+    const QSize imageWindow = oversized ? imageSize.scaled(screenArea, Qt::KeepAspectRatio) : imageSize;
+    resize(imageWindow.expandedTo(QSize(215, 150)).boundedTo(screenArea));
     move(available.center() - QPoint(frameGeometry().width() / 2, frameGeometry().height() / 2));
-    canvas_->actualSize();
+    if (oversized)
+        canvas_->fit();
+    else
+        canvas_->actualSize();
 }
 #endif
 bool MainWindow::handleFileDrag(QDropEvent *event) {

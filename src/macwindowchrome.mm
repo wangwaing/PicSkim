@@ -1,4 +1,5 @@
 #include "macwindowchrome.h"
+#include "macimagecard.h"
 
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
@@ -45,12 +46,13 @@
 @property PicSkimGlass *pin;
 @property PicSkimGlass *previous;
 @property PicSkimGlass *next;
-@property PicSkimGlass *info;
+@property PicSkimGlass *zoom;
 @property NSTextField *statusLabel;
 @property PicSkimGlassButton *folderButton;
 @property PicSkimGlassButton *pinButton;
-@property NSScrollView *infoScroll;
-@property NSTextView *infoText;
+@property NSTextField *zoomLabel;
+@property NSPanel *infoPanel;
+@property BOOL zoomEmphasized;
 @property BOOL pinned;
 @end
 
@@ -108,21 +110,12 @@ PicSkimGlassChrome *makeChrome(NSView *host, const MacWindowChrome::Commands &co
     chrome.previous = glass(host, @"picskim.glass.previous", 18, button(commands.previous, @"chevron.left", @"上一张"), true);
     chrome.next = glass(host, @"picskim.glass.next", 18, button(commands.next, @"chevron.right", @"下一张"), true);
 
-    chrome.infoScroll = [[NSScrollView alloc] initWithFrame:NSZeroRect];
-    chrome.infoScroll.drawsBackground = NO;
-    chrome.infoScroll.hasVerticalScroller = YES;
-    chrome.infoText = [[NSTextView alloc] initWithFrame:NSZeroRect];
-    chrome.infoText.editable = NO;
-    chrome.infoText.selectable = NO;
-    chrome.infoText.drawsBackground = NO;
-    chrome.infoText.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
-    chrome.infoText.textColor = NSColor.labelColor;
-    chrome.infoText.textContainerInset = NSMakeSize(14, 12);
-    chrome.infoText.verticallyResizable = YES;
-    chrome.infoText.autoresizingMask = NSViewWidthSizable;
-    chrome.infoText.textContainer.widthTracksTextView = YES;
-    chrome.infoScroll.documentView = chrome.infoText;
-    chrome.info = glass(host, @"picskim.glass.info", 22, chrome.infoScroll);
+    auto *zoomContent = [[NSView alloc] initWithFrame:NSZeroRect];
+    chrome.zoomLabel = [NSTextField labelWithString:@""];
+    chrome.zoomLabel.alignment = NSTextAlignmentCenter;
+    chrome.zoomLabel.font = [NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightSemibold];
+    [zoomContent addSubview:chrome.zoomLabel];
+    chrome.zoom = glass(host, @"picskim.glass.zoom", 20, zoomContent);
     return chrome;
 }
 
@@ -190,8 +183,19 @@ void MacWindowChrome::update(QWidget &widget, const Overlays &overlays, const Co
     position(host, chrome.pin, overlays.pin);
     position(host, chrome.previous, overlays.previous);
     position(host, chrome.next, overlays.next);
-    const bool wasHidden = chrome.info.hidden;
-    position(host, chrome.info, overlays.info);
+    position(host, chrome.zoom, overlays.zoom);
+    if (!overlays.zoom.isEmpty()) {
+        NSString *text = overlays.zoomText.toNSString();
+        if (![chrome.zoomLabel.stringValue isEqualToString:text])
+            chrome.zoomLabel.stringValue = text;
+        const bool emphasize = overlays.zoomEmphasized;
+        if (chrome.zoomEmphasized != emphasize) {
+            chrome.zoomEmphasized = emphasize;
+            chrome.zoomLabel.font = [NSFont monospacedDigitSystemFontOfSize:emphasize ? 25 : 16 weight:NSFontWeightSemibold];
+        }
+        const CGFloat height = emphasize ? 33 : 24;
+        chrome.zoomLabel.frame = NSMakeRect(2, (overlays.zoom.height() - height) / 2, overlays.zoom.width() - 4, height);
+    }
 
     if (pinned != chrome.pinned) {
         chrome.pinned = pinned;
@@ -222,22 +226,24 @@ void MacWindowChrome::update(QWidget &widget, const Overlays &overlays, const Co
         }
     }
 
-    if (!overlays.info.isEmpty()) {
-        NSString *info = overlays.infoText.toNSString();
-        if (![chrome.infoText.string isEqualToString:info])
-            chrome.infoText.string = info;
-        if (wasHidden)
-            [chrome.infoText scrollPoint:NSZeroPoint];
+    if (overlays.photo && window.visible && NSApp.active) {
+        if (!chrome.infoPanel)
+            chrome.infoPanel = MacImageCard::show(window, *overlays.photo);
+    } else if (chrome.infoPanel) {
+        hideInfo(widget);
     }
 }
 
 void MacWindowChrome::scrollInfo(QWidget &widget, int distance) {
     PicSkimGlassChrome *chrome = objc_getAssociatedObject(nativeView(widget), &chromeKey);
-    if (!chrome || chrome.info.hidden)
-        return;
-    NSClipView *clip = chrome.infoScroll.contentView;
-    NSRect bounds = clip.bounds;
-    bounds.origin.y -= distance;
-    [clip scrollToPoint:[clip constrainBoundsRect:bounds].origin];
-    [chrome.infoScroll reflectScrolledClipView:clip];
+    if (chrome.infoPanel)
+        MacImageCard::scroll(chrome.infoPanel, distance);
+}
+
+void MacWindowChrome::hideInfo(QWidget &widget) {
+    PicSkimGlassChrome *chrome = objc_getAssociatedObject(nativeView(widget), &chromeKey);
+    if (chrome.infoPanel) {
+        MacImageCard::dismiss(chrome.infoPanel);
+        chrome.infoPanel = nil;
+    }
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include <QGraphicsView>
 #include <QImage>
+#include <QElapsedTimer>
 #include <QTimer>
 class QGraphicsPixmapItem;
 class QLabel;
@@ -25,6 +26,7 @@ signals:
     void closeImageRequested();
     void infoRequested(bool visible);
     void infoScrolled(int distance);
+    void wheelZoomed(double scale, bool snapped);
 protected:
     void resizeEvent(QResizeEvent *) override;
     void wheelEvent(QWheelEvent *) override;
@@ -47,6 +49,10 @@ private:
     bool fitting_ = true;
     int rotation_ = 0;
 #ifdef Q_OS_MACOS
+    void applyWheelZoom(double movement);
+    QElapsedTimer zoomStop_;
+    double pendingWheelMovement_ = 0;
+    int zoomDirection_ = 0;
     enum class DragTarget { None, Window, Image };
     DragTarget dragTarget_ = DragTarget::None;
     QPoint dragOrigin_;
