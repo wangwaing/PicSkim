@@ -102,7 +102,17 @@ void Catalog::applyScan(QStringList files) {
     current_ = files_.isEmpty() ? -1 : selected.isEmpty() ? 0 : files_.indexOf(selected);
 }
 void Catalog::select(int index) { if(index >= 0 && index < files_.size()) current_ = index; }
-void Catalog::step(int delta) { if(!files_.isEmpty()) current_ = qBound(0, current_ + delta, int(files_.size()) - 1); }
+void Catalog::step(int delta) {
+    if (files_.isEmpty())
+        return;
+#ifdef Q_OS_MACOS
+    const qsizetype count = files_.size();
+    const qsizetype index = (qsizetype(current_) + delta) % count;
+    current_ = int(index < 0 ? index + count : index);
+#else
+    current_ = qBound(0, current_ + delta, int(files_.size()) - 1);
+#endif
+}
 QString Catalog::currentPath() const { return current_ < 0 ? QString() : files_.value(current_); }
 QImage readImage(const QString &path, QString *error, int maxSide) {
     const QString suffix = QFileInfo(path).suffix().toLower();

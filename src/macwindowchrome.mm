@@ -2,6 +2,7 @@
 #include "macimagecard.h"
 
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include <QAction>
 #include <QGuiApplication>
@@ -310,6 +311,13 @@ void MacWindowChrome::update(QWidget &widget, const Overlays &overlays, const Co
 
     if (pinned != chrome.pinned) {
         chrome.pinned = pinned;
+        if (!chrome.pinButton.hidden && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+            auto *fade = [CATransition animation];
+            fade.type = kCATransitionFade;
+            fade.duration = 0.18;
+            fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [chrome.pinButton.layer addAnimation:fade forKey:@"pinState"];
+        }
         NSString *label = pinned ? @"取消置顶" : @"置顶";
         setGlyphSymbol(chrome.pinButton, pinned ? @"pin.fill" : @"pin", label);
     }

@@ -61,6 +61,7 @@ private:
     void scheduleWindowChrome();
     void loadPhotoCard();
     void placeImageWindow(const QSize &imageSize);
+    void growImageWindow(double scale);
     std::array<QAction *, 3> modeActions_{};
     QTimer *chromeTimer_ = nullptr;
     QTimer *statusTimer_;

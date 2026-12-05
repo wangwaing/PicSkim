@@ -275,7 +275,12 @@ private slots:
         QCOMPARE(QFileInfo(catalog.files().at(0)).fileName(), QString("图1.png"));
         QCOMPARE(catalog.current(), 1);
         catalog.step(1); QCOMPARE(catalog.current(), 2);
+#ifdef Q_OS_MACOS
+        catalog.step(1); QCOMPARE(catalog.current(), 0);
+        catalog.step(-1); QCOMPARE(catalog.current(), 2);
+#else
         catalog.step(1); QCOMPARE(catalog.current(), 2);
+#endif
         const auto previous = catalog.files();
         QVERIFY(!catalog.open(temp.filePath("missing")));
         QCOMPARE(catalog.files(), previous);
@@ -283,8 +288,10 @@ private slots:
     void emptyAndCorrupt() {
         QTemporaryDir temp; Catalog catalog;
         QVERIFY(catalog.open(temp.path())); QVERIFY(catalog.files().isEmpty());
+        catalog.step(1); QCOMPARE(catalog.current(), -1);
         QFile bad(temp.filePath("broken.png")); QVERIFY(bad.open(QIODevice::WriteOnly)); bad.write("broken"); bad.close();
         QVERIFY(catalog.open(bad.fileName()));
+        catalog.step(-1); QCOMPARE(catalog.current(), 0);
         QString error; QVERIFY(readImage(bad.fileName(), &error).isNull()); QVERIFY(!error.isEmpty());
     }
     void zoomAndRotation() {
@@ -298,15 +305,14 @@ private slots:
         canvas.setImage(image); QCOMPARE(canvas.rotation(), 0);
     }
 #ifdef Q_OS_MACOS
-    void dragsWindowFromZoomedImage() {
+    void fittedImageDragsWindow() {
         MainWindow window;
         window.show();
         auto *canvas = window.canvas();
-        QImage image(1600, 1200, QImage::Format_RGB32);
+        QImage image(160, 120, QImage::Format_RGB32);
         image.fill(Qt::green);
         canvas->setImage(image);
         canvas->actualSize();
-        canvas->zoomBy(2);
         QWidget *viewport = canvas->viewport();
         const QPoint start = viewport->rect().center();
         const QPoint delta(-40, -30);
@@ -323,7 +329,7 @@ private slots:
         QCOMPARE(window.pos(), windowBefore + delta);
         QCOMPARE(canvas->horizontalScrollBar()->value(), scrollBefore);
     }
-    void optionDragPansZoomedImage() {
+    void ordinaryDragPansOversizedImage() {
         MainWindow window;
         window.show();
         auto *canvas = window.canvas();
@@ -337,13 +343,51 @@ private slots:
         const QPoint end = start - QPoint(40, 30);
         const QPoint scrollBefore(canvas->horizontalScrollBar()->value(), canvas->verticalScrollBar()->value());
         const QPoint windowBefore = window.pos();
-        QTest::mousePress(viewport, Qt::LeftButton, Qt::ControlModifier, start);
-        QMouseEvent move(QEvent::MouseMove, end, viewport->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, Qt::ControlModifier);
+        QTest::mousePress(viewport, Qt::LeftButton, Qt::NoModifier, start);
+        QCOMPARE(viewport->cursor().shape(), Qt::ClosedHandCursor);
+        QMouseEvent move(QEvent::MouseMove, end, viewport->mapToGlobal(end), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(viewport, &move);
-        QTest::mouseRelease(viewport, Qt::LeftButton, Qt::ControlModifier, end);
+        QTest::mouseRelease(viewport, Qt::LeftButton, Qt::NoModifier, end);
+        QCOMPARE(viewport->cursor().shape(), Qt::ArrowCursor);
         QCOMPARE(canvas->horizontalScrollBar()->value(), scrollBefore.x() + 40);
         QCOMPARE(canvas->verticalScrollBar()->value(), scrollBefore.y() + 30);
         QCOMPARE(window.pos(), windowBefore);
+    }
+    void wheelGrowsOrdinaryWindowToScreenLimit() {
+        QTemporaryDir fixture;
+        QImage image(240,160,QImage::Format_RGB32);
+        image.fill(Qt::red);
+        const auto path = fixture.filePath("sample.png");
+        QVERIFY(image.save(path));
+        MainWindow window;
+        window.show();
+        QVERIFY(window.openPath(path));
+        auto *canvas = window.canvas();
+        QTRY_VERIFY(canvas->hasImage());
+        const auto wheel = [canvas](int delta) {
+            auto *viewport = canvas->viewport();
+            const QPoint center = viewport->rect().center();
+            QWheelEvent event(center, viewport->mapToGlobal(center), {}, {0, delta},
+                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(viewport, &event);
+        };
+        const QSize before = window.size();
+        wheel(120);
+        QVERIFY(window.width() > before.width());
+        QVERIFY(window.height() > before.height());
+        QCOMPARE(window.size(), QSize(264,176));
+        for (int n = 0; n < 70; ++n)
+            wheel(120);
+        const auto capped = window.size();
+        const auto scale = canvas->zoom();
+        wheel(120);
+        QCOMPARE(window.size(), capped);
+        QVERIFY(canvas->zoom() > scale);
+        QVERIFY(window.screen()->availableGeometry().contains(window.frameGeometry()));
+        QVERIFY(!window.isMaximized() && !window.isFullScreen());
+        wheel(-120);
+        QCOMPARE(window.size(), capped);
+        QVERIFY(canvas->zoom() < scale + 0.1);
     }
     void emptyWindowDoubleClickOpensFileChooser() {
         MainWindow window;

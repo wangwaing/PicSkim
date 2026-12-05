@@ -50,6 +50,7 @@ void ImageCanvas::setMessage(const QString &text, bool isError) {
         emit infoRequested(false);
     }
     dragTarget_ = DragTarget::None;
+    viewport()->setCursor(Qt::ArrowCursor);
 #endif
     stopMovie();
     image_ = {}; item_->setPixmap({}); error_ = isError ? text : QString();
@@ -91,6 +92,8 @@ void ImageCanvas::showEvent(QShowEvent *event) {
 void ImageCanvas::hideEvent(QHideEvent *event) {
 #ifdef Q_OS_MACOS
     longPress_.stop();
+    dragTarget_ = DragTarget::None;
+    viewport()->setCursor(Qt::ArrowCursor);
     if (infoHeld_) {
         infoHeld_ = false;
         emit infoRequested(false);
@@ -158,7 +161,7 @@ void ImageCanvas::applyWheelZoom(double movement) {
         zoomDirection_ = direction;
         zoomStop_.start();
     }
-    emit wheelZoomed(zoom(), snapped);
+    emit wheelZoomed(zoom(), snapped, zoom() > current);
 }
 
 void ImageCanvas::mousePressEvent(QMouseEvent *event) {
@@ -168,14 +171,20 @@ void ImageCanvas::mousePressEvent(QMouseEvent *event) {
         return;
     }
     if (hasImage() && event->button() == Qt::LeftButton) {
+        const bool onImage = imageContains(event->position().toPoint());
+        const bool canPan = horizontalScrollBar()->maximum() > horizontalScrollBar()->minimum()
+                         || verticalScrollBar()->maximum() > verticalScrollBar()->minimum();
         // On macOS, Qt's ControlModifier denotes the Command key.
-        const bool panImage = event->modifiers().testFlag(Qt::ControlModifier);
+        const bool command = event->modifiers().testFlag(Qt::ControlModifier);
+        const bool panImage = command || (onImage && canPan);
         dragTarget_ = panImage ? DragTarget::Image : DragTarget::Window;
+        if (panImage && canPan)
+            viewport()->setCursor(Qt::ClosedHandCursor);
         dragOrigin_ = event->globalPosition().toPoint();
         dragStart_ = panImage ? QPoint(horizontalScrollBar()->value(), verticalScrollBar()->value())
                               : window()->pos();
         dragStarted_ = false;
-        if (!panImage && imageContains(event->position().toPoint()))
+        if (!command && onImage)
             longPress_.start();
         event->accept();
         return;
@@ -212,6 +221,7 @@ void ImageCanvas::mouseReleaseEvent(QMouseEvent *event) {
             emit infoRequested(false);
         }
         dragTarget_ = DragTarget::None;
+        viewport()->setCursor(Qt::ArrowCursor);
         event->accept();
         return;
     }
@@ -226,6 +236,7 @@ void ImageCanvas::mouseDoubleClickEvent(QMouseEvent *event) {
         return;
     }
     dragTarget_ = DragTarget::None;
+    viewport()->setCursor(Qt::ArrowCursor);
     longPress_.stop();
     event->accept();
     if (!hasImage()) {

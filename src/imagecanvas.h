@@ -27,7 +27,7 @@ signals:
     void closeImageRequested();
     void infoRequested(bool visible);
     void infoScrolled(int distance);
-    void wheelZoomed(double scale, bool snapped);
+    void wheelZoomed(double scale, bool snapped, bool enlarged);
 protected:
     void resizeEvent(QResizeEvent *) override;
     void wheelEvent(QWheelEvent *) override;

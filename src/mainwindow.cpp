@@ -156,7 +156,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     connect(canvas_, &ImageCanvas::infoScrolled, this, [this](int distance) {
         MacWindowChrome::scrollInfo(*this, distance);
     });
-    connect(canvas_, &ImageCanvas::wheelZoomed, this, [this](double scale, bool snapped) {
+    connect(canvas_, &ImageCanvas::wheelZoomed, this, [this](double scale, bool snapped, bool enlarged) {
+        if (enlarged && mode_ == 1)
+            growImageWindow(scale);
         zoomText_ = QString("%1%").arg(qRound(scale * 100));
         if (snapped) {
             zoomPulse_.restart();
@@ -485,7 +487,13 @@ void MainWindow::loadPhotoCard() {
 void MainWindow::step(int delta) {catalog_.step(delta);if(catalog_.current()<0)return;list_->setCurrentIndex(model_->index(catalog_.current()));if(mode_==1)showCurrent();else list_->scrollTo(model_->index(catalog_.current()));updateStatus();}
 void MainWindow::updateStatus() {
     const bool has=catalog_.current()>=0;
+#ifdef Q_OS_MACOS
+    const bool canStep = has && catalog_.files().size() > 1;
+    previous_->setEnabled(canStep);
+    next_->setEnabled(canStep);
+#else
     previous_->setEnabled(has && catalog_.current()>0);next_->setEnabled(has && catalog_.current()<catalog_.files().size()-1);
+#endif
     for(auto *action:{zoomIn_,zoomOut_,fit_,actual_,rotate_})action->setEnabled(mode_==1 && canvas_->hasImage());
     QString text;
     if (has) {
@@ -564,11 +572,13 @@ void MainWindow::updateWindowChrome() {
     constexpr int statusHeight = 34;
     constexpr int arrowSize = 36;
     constexpr int pinSize = 34;
-    const int pinY = isFullScreen() ? 6 : titleHeight + 5;
-    const QRect pinRect(area.width() - pinSize - 8, pinY, pinSize, pinSize);
+    const QRect pinRect(area.width() - pinSize - 8, 0, pinSize, pinSize);
     const QRect pinHover(pinRect.left() - 8, 0, pinSize + 16, pinRect.bottom() + 9);
-    if (!isFullScreen() && hovering && cursor.y() < titleHeight)
-        overlays.title = QRect(0, 0, area.width(), titleHeight).translated(origin);
+    const bool showPin = pinAction_->isChecked() || (hovering && pinHover.contains(cursor));
+    if (!isFullScreen() && hovering && cursor.y() < titleHeight) {
+        const int titleWidth = showPin ? pinRect.left() - 4 : area.width();
+        overlays.title = QRect(0, 0, titleWidth, titleHeight).translated(origin);
+    }
     if (hovering && cursor.y() >= area.height() - statusHeight - 8) {
         overlays.status = QRect(5, area.height() - statusHeight - 4, area.width() - 10, statusHeight).translated(origin);
         overlays.statusText = transientStatus_.isEmpty() ? statusText_ : transientStatus_;
@@ -579,7 +589,7 @@ void MainWindow::updateWindowChrome() {
                 overlays.folderName = overlays.folderPath;
         }
     }
-    if (pinAction_->isChecked() || (hovering && pinHover.contains(cursor)))
+    if (showPin)
         overlays.pin = pinRect.translated(origin);
     if (hovering && mode_ == 1 && canvas_->hasImage() && !infoHeld_) {
         if (cursor.x() < arrowSize + 14)
@@ -623,6 +633,30 @@ void MainWindow::placeImageWindow(const QSize &imageSize) {
         canvas_->fit();
     else
         canvas_->actualSize();
+}
+
+void MainWindow::growImageWindow(double scale) {
+    if (!screen() || isFullScreen() || isMaximized())
+        return;
+    QSize image = canvas_->image().size();
+    if (canvas_->rotation() % 180)
+        image.transpose();
+    if (image.isEmpty())
+        return;
+    const QRect available = screen()->availableGeometry();
+    const QSize frameExtra = frameGeometry().size() - size();
+    const QSize limit = (available.size() - frameExtra).expandedTo(QSize(1, 1));
+    const double allowed = qMin(double(limit.width()) / image.width(), double(limit.height()) / image.height());
+    const QSize desired = (QSizeF(image) * qMin(scale, allowed)).toSize().boundedTo(limit);
+    const QSize grown = desired.expandedTo(size());
+    if (grown == size() || grown.width() > limit.width() || grown.height() > limit.height())
+        return;
+    resize(grown);
+    const QRect frame = frameGeometry();
+    const QPoint origin(qBound(available.left(), frame.left(), available.right() - frame.width() + 1),
+                        qBound(available.top(), frame.top(), available.bottom() - frame.height() + 1));
+    if (origin != frame.topLeft())
+        move(pos() + origin - frame.topLeft());
 }
 #endif
 bool MainWindow::handleFileDrag(QDropEvent *event) {
