@@ -53,7 +53,7 @@ static BOOL PSIsDefault(NSURL *app, UTType *type) {
     return [[NSWorkspace.sharedWorkspace URLForApplicationToOpenContentType:type].URLByResolvingSymlinksInPath isEqual:app];
 }
 
-@interface PSApplication : NSObject <NSApplicationDelegate, SPUUpdaterDelegate>
+@interface PSApplication : NSObject <NSApplicationDelegate, SPUUpdaterDelegate, NSMenuItemValidation>
 @end
 @implementation PSApplication {
     PSViewer *_viewer;
@@ -88,7 +88,7 @@ static BOOL PSIsDefault(NSURL *app, UTType *type) {
     [self item:@"打开图片…" action:@selector(chooseImage:) key:@"o" target:_viewer inMenu:file];
     [self item:@"打开文件夹…" action:@selector(chooseFolder:) key:@"O" target:_viewer inMenu:file].keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagShift;
     [self item:@"在文件夹中显示" action:@selector(reveal:) key:@"" target:_viewer inMenu:file];
-    [self item:@"关闭窗口" action:@selector(performClose:) key:@"w" target:nil inMenu:file];
+    [self item:@"关闭窗口" action:@selector(closeActiveWindow:) key:@"w" target:self inMenu:file];
     NSMenu *view = [self addMenu:@"查看"];
     NSMenuItem *modes = [view addItemWithTitle:@"浏览模式" action:nil keyEquivalent:@""];
     modes.submenu = [[NSMenu alloc] initWithTitle:@"浏览模式"];
@@ -119,6 +119,17 @@ static BOOL PSIsDefault(NSURL *app, UTType *type) {
     PSMigratePreferences();
     _viewer = [PSViewer new];
     [self makeMenus];
+}
+- (NSWindow *)windowToClose {
+    NSWindow *window = NSApp.keyWindow ?: NSApp.mainWindow;
+    if (window.visible) return window;
+    if (_settings.visible) return _settings;
+    return _viewer.window.visible ? _viewer.window : nil;
+}
+- (void)closeActiveWindow:(id)sender { [[self windowToClose] performClose:sender]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action==@selector(closeActiveWindow:)) return ([self windowToClose].styleMask&NSWindowStyleMaskClosable)!=0;
+    return YES;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     if (!_receivedOpen) {

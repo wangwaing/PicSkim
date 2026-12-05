@@ -126,24 +126,24 @@
     PSCanvas *_canvas;
     NSScrollView *_scroll;
     PSCollection *_collection;
-    PSPassiveGlass *_titleBar, *_statusBar;
+    PSPassiveGlass *_titleBar, *_statusBar, *_hintBar;
     NSTextField *_status;
-    PSPassiveLabel *_zoom;
+    PSPassiveLabel *_zoom, *_navigationHint;
     NSButton *_pin, *_prior, *_following, *_folderButton;
     NSOperationQueue *_decode, *_scan, *_previews;
     NSCache<NSString *, NSImage *> *_cache;
     NSMutableDictionary<NSString *, NSValue *> *_sizes;
     NSMutableSet<NSString *> *_pending, *_failed;
     NSPanel *_card;
-    NSURL *_directory, *_current, *_loaded;
+    NSURL *_directory, *_current, *_loaded, *_requested;
     NSArray<NSURL *> *_files;
-    NSString *_notice;
+    NSString *_notice, *_pendingHint;
     NSOpenPanel *_chooser;
     id _mouseMonitor;
     NSInteger _mode;
     NSUInteger _scanID, _decodeID, _holdID, _previewID;
     BOOL _deferScan, _pinned, _held, _layoutQueued;
-    NSTimeInterval _zoomUntil, _pulseUntil, _noticeUntil;
+    NSTimeInterval _zoomUntil, _pulseUntil, _noticeUntil, _navigationHintUntil;
 }
 - (instancetype)init {
     self = [super init];
@@ -210,9 +210,14 @@
     _collection.activateItem = ^(NSIndexPath *item) { [weakSelf selectImageAtIndex:item.item]; };
     _collection.escape = ^{ [weakSelf canvasEscape]; };
     _collection.step = ^(NSInteger delta) { [weakSelf step:delta]; };
-    _mouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved handler:^NSEvent *(NSEvent *event) {
+    _mouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskMouseMoved|NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
         PSViewer *self = weakSelf;
-        if (self && event.window == self.window) [self updateChrome];
+        if (!self || event.window != self.window) return event;
+        if (event.type==NSEventTypeMouseMoved) [self updateChrome];
+        if (event.type==NSEventTypeKeyDown && event.keyCode==53 && !self->_chooser && !self.window.attachedSheet) {
+            [self canvasEscape];
+            return nil;
+        }
         return event;
     }];
 
@@ -234,6 +239,14 @@
     _zoom = [PSPassiveLabel labelWithString:@""];
     _zoom.alignment = NSTextAlignmentCenter; _zoom.alphaValue = .86;
     [_stage addSubview:_zoom];
+    _navigationHint = [PSPassiveLabel labelWithString:@""];
+    _navigationHint.alignment = NSTextAlignmentCenter;
+    _navigationHint.lineBreakMode = NSLineBreakByTruncatingTail;
+    _navigationHint.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
+    _navigationHint.textColor = NSColor.labelColor;
+    _hintBar = [self glassBar];
+    _hintBar.hidden = YES;
+    [_hintBar.contentView addSubview:_navigationHint];
     [self restoreFrame];
     [self reset];
     return self;
@@ -297,7 +310,8 @@
 - (void)reset {
     ++_scanID; ++_decodeID; ++_previewID; _deferScan = NO;
     [_scan cancelAllOperations]; [_decode cancelAllOperations]; [_previews cancelAllOperations];
-    _current = nil; _loaded = nil; _directory = nil; _files = @[]; _mode = 0;
+    _current = nil; _loaded = nil; _requested = nil; _directory = nil; _files = @[]; _mode = 0;
+    _pendingHint = nil; _navigationHintUntil = 0; _zoomUntil = 0;
     [_collection reloadData]; [_cache removeAllObjects]; [_sizes removeAllObjects]; [_failed removeAllObjects]; [_pending removeAllObjects];
     [_canvas showMessage:@"双击打开图片\n\n也可以将图片或文件夹拖到这里"];
     [self canvasHold:NO];
@@ -337,41 +351,54 @@
             PSViewer *self = weakSelf;
             if (!self || self->_scanID != token) return;
             self->_files = files;
-            if (!self->_current) self->_current = files.firstObject;
+            const BOOL selectFirst = !self->_current;
+            if (selectFirst) self->_current = files.firstObject;
             [self->_collection reloadData];
             [self selectCurrent:NO];
             if (!files.count) [self->_canvas showMessage:@"这个文件夹里没有可显示的图片"];
             [self updateMode];
-            if (self->_mode==1) [self loadCurrent];
+            if (self->_mode==1 && selectFirst) [self loadCurrent];
         });
     }];
     [_scan addOperation:operation];
 }
 - (void)loadCurrent {
-    if (!_current || [_current isEqual:_loaded]) return;
+    if (!_current || [_current isEqual:_requested]) return;
     const NSUInteger token = ++_decodeID;
     NSURL *url = _current;
     [_decode cancelAllOperations];
-    _loaded = nil; _zoomUntil = 0;
-    [_canvas showMessage:@"正在读取图片…"];
+    _requested = nil;
+    if ([url isEqual:_loaded]) { [self showPendingNavigationHint]; return; }
+    _requested = url;
+    if (!_canvas.decoded) [_canvas showMessage:@"正在读取图片…"];
     __weak PSViewer *weakSelf = self;
-    [_decode addOperationWithBlock:^{
+    NSBlockOperation *operation = [NSBlockOperation new];
+    __weak NSBlockOperation *weakOperation = operation;
+    [operation addExecutionBlock:^{
         PSImage *image = PSReadImage(url,0);
+        if (weakOperation.cancelled) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             PSViewer *self = weakSelf;
             if (!self || self->_decodeID != token || self->_mode!=1) return;
+            self->_requested = nil;
             if (image) {
                 self->_loaded = url;
+                self->_zoomUntil = 0;
                 const BOOL fit = [self placeImageWindow:image.image.size];
                 [self->_canvas showImage:image fit:fit];
+                [self showPendingNavigationHint];
                 NSLog(@"PicSkim image displayed: %@ %.0f×%.0f",url.pathExtension.lowercaseString,image.image.size.width,image.image.size.height);
             } else {
-                [self->_canvas showMessage:[NSString stringWithFormat:@"无法读取图片：%@",url.lastPathComponent]];
+                self->_pendingHint = nil;
+                NSString *message = [NSString stringWithFormat:@"无法读取图片：%@",url.lastPathComponent];
+                if (self->_canvas.decoded) [self showNavigationHint:message];
+                else [self->_canvas showMessage:message];
             }
             [self updateChrome];
             [self startScan];
         });
     }];
+    [_decode addOperation:operation];
 }
 - (void)selectCurrent:(BOOL)scroll {
     NSUInteger index = _current ? [_files indexOfObject:_current] : NSNotFound;
@@ -386,6 +413,7 @@
 }
 - (void)selectImageAtIndex:(NSUInteger)index {
     if (index>=_files.count) return;
+    _pendingHint = nil;
     _current = _files[index];
     [self setMode:1];
 }
@@ -394,9 +422,13 @@
     const NSInteger count = _files.count;
     NSInteger index = [_files indexOfObject:_current];
     if (index<0 || index>=count) index=0;
-    _current = _files[(index+delta+count)%count];
+    const NSInteger target = (index+delta+count)%count;
+    const BOOL wrapped = index+delta<0 || index+delta>=count;
+    _pendingHint = wrapped ? @"重新开始" : target==0 ? @"第一张图" : target==count-1 ? @"最后一张图" : nil;
+    _navigationHintUntil = 0;
+    _current = _files[target];
     [self selectCurrent:YES];
-    if (_mode==1) [self loadCurrent];
+    if (_mode==1) [self loadCurrent]; else [self showPendingNavigationHint];
     [self updateChrome];
 }
 - (void)setMode:(NSInteger)mode {
@@ -404,6 +436,9 @@
     if (mode!=1 && _mode==1) {
         ++_decodeID;
         [_decode cancelAllOperations];
+        _requested = nil;
+        _pendingHint = nil;
+        _navigationHintUntil = 0;
         [self startScan];
         [self canvasHold:NO];
     }
@@ -429,7 +464,7 @@
     double scale = fmin(1, fmin(area.size.width/image.width, area.size.height/image.height));
     NSSize target = NSMakeSize(fmin(area.size.width, fmax(215,round(image.width*scale))),
                               fmin(area.size.height,fmax(150,round(image.height*scale))));
-    [_window setFrame:NSMakeRect(NSMidX(area)-target.width/2,NSMidY(area)-target.height/2,target.width,target.height) display:YES];
+    [_window setFrame:NSMakeRect(NSMidX(area)-target.width/2,NSMidY(area)-target.height/2,target.width,target.height) display:NO];
     return scale<1;
 }
 - (void)growWindow:(double)scale {
@@ -478,12 +513,13 @@
         _folderButton.toolTip = _directory.path;
         _folderButton.frame = NSMakeRect(width-buttonWidth-18,2,buttonWidth,30);
         _status.frame = NSMakeRect(12,8,fmax(0,width-buttonWidth-33),18);
-        const NSUInteger index = _current ? [_files indexOfObject:_current] : NSNotFound;
+        NSURL *shown = _mode==1 ? _loaded : _current;
+        const NSUInteger index = shown ? [_files indexOfObject:shown] : NSNotFound;
         if (now<_noticeUntil && _notice) _status.stringValue = _notice;
         else if (index!=NSNotFound) {
             NSSize size = _canvas.orientedSize;
             NSString *info = _mode==1 && _canvas.decoded ? [NSString stringWithFormat:@"    %.0f × %.0f    %.0f%%",size.width,size.height,_canvas.scale*100] : @"";
-            _status.stringValue = [NSString stringWithFormat:@"%lu / %lu    %@%@",(unsigned long)(index+1),(unsigned long)_files.count,_current.lastPathComponent,info];
+            _status.stringValue = [NSString stringWithFormat:@"%lu / %lu    %@%@",(unsigned long)(index+1),(unsigned long)_files.count,shown.lastPathComponent,info];
         } else _status.stringValue = @"打开图片或文件夹开始浏览";
     }
     _zoom.hidden = _mode!=1 || !_canvas.decoded || _held || now>=_zoomUntil;
@@ -492,10 +528,28 @@
         _zoom.font = [NSFont monospacedDigitSystemFontOfSize:(now<_pulseUntil ? 25 : 16) weight:NSFontWeightSemibold];
         _zoom.frame = NSMakeRect((width-108)/2,height-(showStatus ? 77 : 41),108,32);
     }
+    _hintBar.hidden = _navigationHint.hidden = _held || now>=_navigationHintUntil;
+    if (!_hintBar.hidden) {
+        const CGFloat labelWidth = fmin(width-24,_navigationHint.intrinsicContentSize.width+24);
+        _hintBar.frame = NSMakeRect((width-labelWidth)/2,(showTitle ? 36 : 12),labelWidth,30);
+        _hintBar.contentView.frame = _hintBar.bounds;
+        _navigationHint.frame = NSMakeRect(10,6,labelWidth-20,19);
+    }
+}
+- (void)showPendingNavigationHint {
+    if (_pendingHint) [self showNavigationHint:_pendingHint];
+    _pendingHint = nil;
+}
+- (void)showNavigationHint:(NSString *)message {
+    _navigationHint.stringValue = message;
+    _navigationHintUntil = NSProcessInfo.processInfo.systemUptime+1;
+    [self updateChrome];
+    __weak PSViewer *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,1010*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ [weakSelf updateChrome]; });
 }
 - (void)canvasChangedZoom:(double)scale wheel:(BOOL)wheel enlarged:(BOOL)enlarged snapped:(BOOL)snapped {
     if (wheel) {
-        if (enlarged) [self growWindow:scale];
+        if (enlarged && scale>=1) [self growWindow:scale];
         const double now = NSProcessInfo.processInfo.systemUptime;
         _zoomUntil = now+.72;
         if (snapped) _pulseUntil = now+.17;
@@ -533,8 +587,7 @@
 - (void)canvasStep:(NSInteger)delta { [self step:delta]; }
 - (void)canvasClose { [_window performClose:nil]; }
 - (void)canvasEscape {
-    if (_window.styleMask&NSWindowStyleMaskFullScreen) [_window toggleFullScreen:nil];
-    else [self setMode:0];
+    [self canvasClose];
 }
 - (void)showNotice:(NSString *)message {
     _notice = message;
@@ -588,14 +641,17 @@
     [self setSymbol:_pinned ? @"pin.fill" : @"pin" label:_pinned ? @"取消置顶" : @"置顶" forButton:_pin];
     [self updateChrome];
 }
-- (void)reveal:(id)sender { if (_current) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[_current]]; }
+- (void)reveal:(id)sender {
+    NSURL *shown = _mode==1 ? _loaded : _current;
+    if (shown) [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[shown]];
+}
 - (void)openFolderLocation:(id)sender { if (_directory) [NSWorkspace.sharedWorkspace openURL:_directory]; }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
     SEL action = item.action;
     if (action==@selector(next:) || action==@selector(previous:)) return _files.count>1;
     if (action==@selector(fit:) || action==@selector(actualSize:) || action==@selector(rotate:) ||
         action==@selector(zoomIn:) || action==@selector(zoomOut:)) return _mode==1 && _canvas.decoded;
-    if (action==@selector(reveal:)) return _current!=nil;
+    if (action==@selector(reveal:)) return (_mode==1 ? _loaded : _current)!=nil;
     if (action==@selector(chooseMode:)) item.state = item.tag==_mode ? NSControlStateValueOn : NSControlStateValueOff;
     if (action==@selector(togglePin:)) item.state = _pinned ? NSControlStateValueOn : NSControlStateValueOff;
     return YES;
