@@ -9,7 +9,10 @@ frameworks = bundle / 'Contents/Frameworks'
 executable_dir = bundle / 'Contents/MacOS'
 records = []
 errors = []
+no_qt = '--no-qt' in sys.argv[2:]
 for path in bundle.rglob('*'):
+    if no_qt and (path.name.startswith('Qt') or path.suffix == '.dylib' and path.name.startswith('libq')):
+        errors.append(f'原生包包含 Qt 组件: {path.relative_to(bundle)}')
     if not path.is_file() or path.is_symlink():
         continue
     kind = subprocess.check_output(['file', '-b', str(path)], text=True)
@@ -26,6 +29,8 @@ for path in bundle.rglob('*'):
     deps = subprocess.check_output(['otool', '-L', str(path)], text=True).splitlines()[1:]
     for line in deps:
         dep = line.strip().split(' (')[0]
+        if no_qt and '/Qt' in dep:
+            errors.append(f'原生包链接了 Qt: {path.relative_to(bundle)} → {dep}')
         if dep.startswith(('/System/Library/', '/usr/lib/')):
             continue
         target = dep.replace('@executable_path', str(executable_dir)).replace('@loader_path', str(path.parent)).replace('@rpath', str(frameworks))

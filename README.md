@@ -44,9 +44,9 @@ Mac 版关闭最后一个看图窗口后，影见默认继续运行。再次点�
 
 ## 构建和打包（供后续助手维护）
 
-依赖 C++17、CMake 3.24+ 和 Qt Widgets / Concurrent / Svg / Test。Mac 构建至少需要 Qt 6.9，Windows 构建至少需要 Qt 6.5。Mac 发行包的实际 Qt 版本和最低系统以验证记录为准。
+依赖 C++17 和 CMake 3.24+。Mac 使用 Objective-C++、AppKit、Image I/O 和 Sparkle，最低 macOS 27.2。Windows 构建使用 Qt 6.5+ Widgets / Concurrent / Svg / Test。
 
-Mac：运行 `scripts/build-mac.sh`；打包运行 `scripts/package-mac.sh`。只安装 `cmake qtbase qtimageformats qtsvg` 即可，不需完整 Qt 套件。`QT_PREFIX` 可指定其他 Qt 安装。精简镜像使用官方 Qt macOS 6.12.1 SDK（包含 Qt Base、Qt SVG、Qt Image Formats）。将 `QT_PREFIX` 指向该 SDK 后运行 `scripts/package-mac.sh --compact`，构建输出默认位于 `build-compact/`，镜像采用 LZMA 压缩并放在 `开发版/`。在本地项目工作区使用时，镜像仍放在与 `应用/` 同级的 `开发版/`。
+Mac：安装 CMake 和 macOS 27.2 SDK，准备 Sparkle SDK，然后运行 `scripts/build-mac.sh`。打包运行 `scripts/package-mac.sh`，构建输出默认位于 `build-compact/`，镜像采用 LZMA 压缩并放在 `开发版/`。在本地项目工作区使用时，镜像放在与 `应用/` 同级的 `开发版/`。
 
 Windows：安装含相应编译器套件的 Qt，CMake 指定其路径后构建 `PicSkim`，发布需使用 `windeployqt` 带上依赖。该路径尚待实际验证。
 
@@ -54,6 +54,6 @@ Windows：安装含相应编译器套件的 Qt，CMake 指定其路径后构建 
 
 Mac 构建还需要 [Sparkle 2.10.1 官方 SDK](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1)。将 `SPARKLE_ROOT` 指向解压后包含 `Sparkle.framework` 的目录。更新签名和发布流程见 [Mac 更新发行流程](macos/UPDATES.md)。
 
-使用动态链接 Qt，未复制 qView、nomacs 或原版应用源码和图标。Qt 与随附组件的许可证随开发包保留，正式分发前仍需完成相应许可资料、签名和发布准备。
+Mac 安装镜像内含 Sparkle 许可证。Windows 工程通过动态链接使用 Qt。开发包继续使用临时签名。
 
 Mac 图标源文件为 `macos/PicSkim.icon`。只改程序时，CMake 使用 `macos/icon-resources/` 下已有的图标资源。编辑图标后，用完整 Xcode 27.2 的工具链运行 `scripts/compile-mac-icon.sh <输出目录>`，将生成的 `Assets.car` 与 `PicSkim.icns` 更新到该目录。
